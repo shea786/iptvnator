@@ -26,10 +26,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -49,6 +52,7 @@ import androidx.tv.material3.Text
 import kotlinx.coroutines.launch
 import org.iptvnator.androidtv.ui.theme.LocalTvPalette
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvTextInputDialog(
     title: String,
@@ -66,6 +70,7 @@ fun TvTextInputDialog(
     val scope = rememberCoroutineScope()
     var text by remember(initialValue) { mutableStateOf(initialValue) }
     var validationError by remember(initialValue) { mutableStateOf<String?>(null) }
+    var inputFocusable by remember { mutableStateOf(false) }
     val applyFocus = remember { FocusRequester() }
     val cancelFocus = remember { FocusRequester() }
     val firstSuggestionFocus = remember { FocusRequester() }
@@ -90,6 +95,9 @@ fun TvTextInputDialog(
     LaunchedEffect(Unit) {
         withFrameNanos { }
         runCatching { applyFocus.requestFocus() }
+        keyboardController?.hide()
+        withFrameNanos { }
+        inputFocusable = true
     }
 
     Dialog(
@@ -140,7 +148,9 @@ fun TvTextInputDialog(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .focusProperties { canFocus = inputFocusable }
                     .focusRequester(inputFocus)
+                    .onFocusChanged { if (!it.isFocused) keyboardController?.hide() }
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
                             keyboardController?.hide()
