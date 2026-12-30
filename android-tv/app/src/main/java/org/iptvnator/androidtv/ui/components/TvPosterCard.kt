@@ -261,7 +261,8 @@ fun TvStatusMessage(
     detail: String,
     modifier: Modifier = Modifier,
     retryLabel: String? = null,
-    onRetry: (() -> Unit)? = null
+    onRetry: (() -> Unit)? = null,
+    retryButtonModifier: Modifier = Modifier
 ) {
     val palette = LocalTvPalette.current
     Column(
@@ -282,7 +283,8 @@ fun TvStatusMessage(
                 label = retryLabel,
                 icon = Icons.Rounded.Refresh,
                 primary = true,
-                onClick = onRetry
+                onClick = onRetry,
+                modifier = retryButtonModifier
             )
         }
     }

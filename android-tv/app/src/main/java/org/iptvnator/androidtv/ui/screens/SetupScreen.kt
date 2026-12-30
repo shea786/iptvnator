@@ -27,10 +27,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -48,6 +51,7 @@ import org.iptvnator.androidtv.ui.components.redactErrorMessage
 import org.iptvnator.androidtv.ui.components.redactUrlForUi
 import org.iptvnator.androidtv.ui.theme.LocalTvPalette
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun SetupScreen(
     initialServerUrl: String,
@@ -60,17 +64,32 @@ fun SetupScreen(
     var serverUrl by remember(initialServerUrl) { mutableStateOf(initialServerUrl) }
     var accessToken by remember(initialAccessToken) { mutableStateOf(initialAccessToken) }
     var editingField by remember { mutableStateOf<SetupField?>(null) }
+    var hadDialogOpen by remember { mutableStateOf(false) }
 
     val urlFocus = remember { FocusRequester() }
     val connectFocus = remember { FocusRequester() }
 
+    val isConnecting = connectionState is ConnectionState.Connecting
+    val canConnect = !isConnecting && serverUrl.isNotBlank()
+    val errorText = (connectionState as? ConnectionState.Error)?.message
+
     LaunchedEffect(Unit) {
+        withFrameNanos { }
         val target = if (serverUrl.isNotBlank()) connectFocus else urlFocus
         runCatching { target.requestFocus() }
     }
 
-    val isConnecting = connectionState is ConnectionState.Connecting
-    val errorText = (connectionState as? ConnectionState.Error)?.message
+    LaunchedEffect(editingField, serverUrl) {
+        if (editingField != null) {
+            hadDialogOpen = true
+        } else if (hadDialogOpen) {
+            hadDialogOpen = false
+            withFrameNanos { }
+            withFrameNanos { }
+            val target = if (serverUrl.isNotBlank() && !isConnecting) connectFocus else urlFocus
+            runCatching { target.requestFocus() }
+        }
+    }
 
     Box(
         modifier = modifier
@@ -188,14 +207,15 @@ fun SetupScreen(
                         color = palette.textMuted
                     )
                 }
-                val canConnect = !isConnecting && serverUrl.isNotBlank()
                 TvActionButton(
                     label = if (isConnecting) "Connecting…" else "Connect",
                     icon = Icons.Rounded.PlayArrow,
                     primary = canConnect,
                     enabled = canConnect,
                     onClick = { onConnect(serverUrl.trim(), accessToken.trim()) },
-                    modifier = Modifier.focusRequester(connectFocus)
+                    modifier = Modifier
+                        .focusRequester(connectFocus)
+                        .focusProperties { canFocus = canConnect }
                 )
             }
         }
@@ -211,7 +231,6 @@ fun SetupScreen(
             onConfirm = {
                 serverUrl = it
                 editingField = null
-                runCatching { connectFocus.requestFocus() }
             },
             onDismiss = { editingField = null }
         )

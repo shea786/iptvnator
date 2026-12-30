@@ -103,4 +103,40 @@ class UrlRedactorTest {
         val redacted = UrlRedactor.redact(raw)
         assertEquals("http://example.invalid/api?api_key=***&key=***&pass=***&pwd=***", redacted)
     }
+
+    @Test
+    fun `redact masks user apikey auth secret sig signature and mac query params`() {
+        val raw = "https://example.invalid/s?user=alice&apikey=ak1&auth=au2&secret=sec3&sig=s4&signature=sig5&mac=00:1A:79:00:00:01"
+        val redacted = UrlRedactor.redact(raw)
+        assertEquals(
+            "https://example.invalid/s?user=***&apikey=***&auth=***&secret=***&sig=***&signature=***&mac=***",
+            redacted
+        )
+    }
+
+    @Test
+    fun `redact masks timeshift path credentials`() {
+        val raw = "http://example.invalid/timeshift/demo/pass123/60/2026-01-01:12-00/456.ts"
+        val redacted = UrlRedactor.redact(raw)
+        assertEquals("http://example.invalid/timeshift/***/***/60/2026-01-01:12-00/456.ts", redacted)
+    }
+
+    @Test
+    fun `redact masks markerless paths with subpath prefix parentheses and trailing dot`() {
+        val subpath = UrlRedactor.redact("http://example.invalid/iptv/demo/secret/12345.ts")
+        val parens = UrlRedactor.redact("Error (https://example.invalid/demo/secret/999.mp4).")
+        val trailingDot = UrlRedactor.redact("Failed at https://example.invalid/demo/secret/777.")
+        assertEquals("http://example.invalid/iptv/***/***/12345.ts", subpath)
+        assertEquals("Error (https://example.invalid/***/***/999.mp4).", parens)
+        assertEquals("Failed at https://example.invalid/***/***/777.", trailingDot)
+    }
+
+    @Test
+    fun `redact masks authority userinfo containing at symbol in password`() {
+        val raw = "http://demo:p@ss@word@example.invalid/live/demo/pass/42.m3u8"
+        val redacted = UrlRedactor.redact(raw)
+        assertFalse(redacted.contains("p@ss"))
+        assertFalse(redacted.contains("word"))
+        assertEquals("http://***@example.invalid/live/***/***/42.m3u8", redacted)
+    }
 }

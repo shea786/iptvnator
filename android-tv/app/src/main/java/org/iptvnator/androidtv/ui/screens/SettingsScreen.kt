@@ -11,8 +11,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,7 +23,6 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -36,6 +36,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Text
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.iptvnator.androidtv.core.model.AppSettings
@@ -54,6 +56,7 @@ import org.iptvnator.androidtv.ui.components.TvSectionHeader
 import org.iptvnator.androidtv.ui.components.TvTextInputDialog
 import org.iptvnator.androidtv.ui.components.redactErrorMessage
 import org.iptvnator.androidtv.ui.components.redactUrlForUi
+import org.iptvnator.androidtv.ui.navigation.TvDestination
 import org.iptvnator.androidtv.ui.state.TvAppViewModel
 import org.iptvnator.androidtv.ui.theme.LocalTvPalette
 import org.iptvnator.androidtv.ui.theme.tvPaletteFor
@@ -77,9 +80,12 @@ fun SettingsScreen(
     val savedScroll = remember { viewModel.getScrollPosition(TvAppViewModel.KEY_SETTINGS) }
     val listState = rememberLazyListState(savedScroll.index, savedScroll.offset)
     val serverUrlFocus = remember { FocusRequester() }
-    var lastHandledToken by remember { mutableIntStateOf(0) }
+    val playbackFocus = remember { FocusRequester() }
+    val appearanceFocus = remember { FocusRequester() }
+    val aboutFocus = remember { FocusRequester() }
     var editingUrl by remember { mutableStateOf(false) }
     var editingToken by remember { mutableStateOf(false) }
+    var showDisconnectConfirm by remember { mutableStateOf(false) }
     var pinProfile by remember { mutableStateOf<ProfileInfo?>(null) }
 
     LaunchedEffect(listState) {
@@ -89,12 +95,29 @@ fun SettingsScreen(
     }
 
     LaunchedEffect(focusRestoreToken) {
-        if (focusRestoreToken > lastHandledToken) {
-            listState.scrollToItem(0)
-            withFrameNanos { }
-            withFrameNanos { }
-            runCatching { serverUrlFocus.requestFocus() }
-            lastHandledToken = focusRestoreToken
+        if (viewModel.hasPendingFocusRestore(TvDestination.SETTINGS)) {
+            if (savedScroll.index == 0 && listState.firstVisibleItemIndex == 0) {
+                listState.scrollToItem(0)
+                withFrameNanos { }
+                withFrameNanos { }
+                runCatching { serverUrlFocus.requestFocus() }
+            } else {
+                withFrameNanos { }
+                withFrameNanos { }
+                val target = when {
+                    listState.firstVisibleItemIndex <= 1 -> serverUrlFocus
+                    listState.firstVisibleItemIndex == 2 -> playbackFocus
+                    listState.firstVisibleItemIndex == 3 -> appearanceFocus
+                    else -> aboutFocus
+                }
+                if (runCatching { target.requestFocus() }.isFailure) {
+                    listState.scrollToItem(0)
+                    withFrameNanos { }
+                    withFrameNanos { }
+                    runCatching { serverUrlFocus.requestFocus() }
+                }
+            }
+            viewModel.consumeFocusRestore(TvDestination.SETTINGS)
         }
     }
 
@@ -159,20 +182,24 @@ fun SettingsScreen(
                     TvActionButton(
                         label = if (connecting) "Connecting…" else "Test & Connect",
                         icon = Icons.Rounded.Sync,
-                        primary = true,
-                        enabled = !connecting && settings.serverUrl.isNotBlank(),
-                        onClick = { onConnect(settings.serverUrl, settings.accessToken) }
+                        primary = !connecting && settings.serverUrl.isNotBlank(),
+                        enabled = settings.serverUrl.isNotBlank(),
+                        onClick = {
+                            if (!connecting && settings.serverUrl.isNotBlank()) {
+                                onConnect(settings.serverUrl, settings.accessToken)
+                            }
+                        }
                     )
                     TvActionButton(
                         label = "Disconnect",
                         icon = Icons.Rounded.LinkOff,
                         danger = true,
-                        onClick = onDisconnect
+                        onClick = { showDisconnectConfirm = true }
                     )
                 }
                 if (sources.size > 1) {
                     SettingsChipRow("Active Source") {
-                        items(sources, key = { it.id }) { source ->
+                        itemsIndexed(sources, key = { idx, source -> "${idx}_${source.id}" }) { _, source ->
                             TvChip(
                                 label = source.title.ifBlank { source.id },
                                 selected = settings.activeSourceId == source.id,
@@ -185,7 +212,7 @@ fun SettingsScreen(
                 }
                 if (profiles.isNotEmpty()) {
                     SettingsChipRow("Profile") {
-                        items(profiles, key = { it.id }) { profile ->
+                        itemsIndexed(profiles, key = { idx, profile -> "${idx}_${profile.id}" }) { _, profile ->
                             TvChip(
                                 label = if (profile.kids) "${profile.name} (Kids)" else profile.name,
                                 selected = settings.activeProfileId == profile.id,
@@ -206,16 +233,17 @@ fun SettingsScreen(
                 subtitle = "Player engine, stream format, and video scaling"
             ) {
                 SettingsChipRow("Player Backend") {
-                    items(PlayerBackend.entries, key = { it.name }) { backend ->
+                    itemsIndexed(PlayerBackend.entries, key = { _, backend -> backend.name }) { idx, backend ->
                         TvChip(
                             label = backend.label,
                             selected = settings.playerBackend == backend,
-                            onClick = { onUpdateSettings { it.copy(playerBackend = backend) } }
+                            onClick = { onUpdateSettings { it.copy(playerBackend = backend) } },
+                            modifier = if (idx == 0) Modifier.focusRequester(playbackFocus) else Modifier
                         )
                     }
                 }
                 SettingsChipRow("Live Stream Format") {
-                    items(StreamFormat.entries, key = { it.name }) { fmt ->
+                    itemsIndexed(StreamFormat.entries, key = { _, fmt -> fmt.name }) { _, fmt ->
                         TvChip(
                             label = fmt.label,
                             selected = settings.streamFormat == fmt,
@@ -230,7 +258,7 @@ fun SettingsScreen(
                     onToggle = { onUpdateSettings { it.copy(autoFallbackFormat = !it.autoFallbackFormat) } }
                 )
                 SettingsChipRow("Aspect Ratio") {
-                    items(VideoAspect.entries, key = { it.name }) { aspect ->
+                    itemsIndexed(VideoAspect.entries, key = { _, aspect -> aspect.name }) { _, aspect ->
                         TvChip(
                             label = aspect.label,
                             selected = settings.videoAspect == aspect,
@@ -247,12 +275,13 @@ fun SettingsScreen(
                 subtitle = "High-contrast 10-foot dark themes"
             ) {
                 SettingsChipRow("Color Theme") {
-                    items(TvThemeId.entries, key = { it.name }) { themeId ->
+                    itemsIndexed(TvThemeId.entries, key = { _, themeId -> themeId.name }) { idx, themeId ->
                         TvChip(
                             label = themeId.label,
                             selected = settings.themeId == themeId,
                             dotColor = tvPaletteFor(themeId).accent,
-                            onClick = { onUpdateSettings { it.copy(themeId = themeId) } }
+                            onClick = { onUpdateSettings { it.copy(themeId = themeId) } },
+                            modifier = if (idx == 0) Modifier.focusRequester(appearanceFocus) else Modifier
                         )
                     }
                 }
@@ -260,7 +289,11 @@ fun SettingsScreen(
         }
 
         item(key = "about") {
-            TvFocusableCard(onClick = {}, focusedScale = 1.01f, modifier = Modifier.fillMaxWidth()) {
+            TvFocusableCard(
+                onClick = {},
+                focusedScale = 1.01f,
+                modifier = Modifier.fillMaxWidth().focusRequester(aboutFocus)
+            ) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -288,18 +321,28 @@ fun SettingsScreen(
         }
     }
 
+    if (showDisconnectConfirm) {
+        DisconnectConfirmDialog(
+            onConfirm = {
+                showDisconnectConfirm = false
+                onDisconnect()
+            },
+            onDismiss = { showDisconnectConfirm = false }
+        )
+    }
+
     if (editingUrl) {
         TvTextInputDialog(
             title = "Server URL",
             initialValue = settings.serverUrl,
             placeholder = "http://192.168.1.100:4333",
             quickSuggestions = listOf("http://192.168.1.100:4333", "http://10.0.2.2:14333"),
+            validator = { candidate ->
+                if (candidate.isBlank()) "Server URL cannot be empty. Use Disconnect to unlink this server."
+                else null
+            },
             onConfirm = { newUrl ->
-                if (newUrl.isBlank()) {
-                    onDisconnect()
-                } else {
-                    onUpdateSettings { it.copy(serverUrl = newUrl) }
-                }
+                onUpdateSettings { it.copy(serverUrl = newUrl) }
                 editingUrl = false
             },
             onDismiss = { editingUrl = false }
@@ -331,5 +374,63 @@ fun SettingsScreen(
             },
             onDismiss = { pinProfile = null }
         )
+    }
+}
+
+@Composable
+private fun DisconnectConfirmDialog(
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalTvPalette.current
+    val cancelFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { cancelFocus.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .width(500.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(palette.surface)
+                .border(1.dp, palette.borderSubtle, RoundedCornerShape(16.dp))
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = "Disconnect from server?",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary
+            )
+            Text(
+                text = "This clears the saved server URL, token, and cached catalog state from this TV.",
+                fontSize = 15.sp,
+                color = palette.textSecondary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TvActionButton(
+                    label = "Cancel",
+                    onClick = onDismiss,
+                    modifier = Modifier.focusRequester(cancelFocus)
+                )
+                TvActionButton(
+                    label = "Disconnect",
+                    icon = Icons.Rounded.LinkOff,
+                    danger = true,
+                    onClick = onConfirm
+                )
+            }
+        }
     }
 }

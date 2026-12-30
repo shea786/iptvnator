@@ -36,9 +36,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,8 +58,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
 import org.iptvnator.androidtv.core.model.CatalogueKind
 import org.iptvnator.androidtv.core.model.PlaybackTarget
+
+internal fun computeSeekStepMs(repeatCount: Int): Long = when {
+    repeatCount < 4 -> 10_000L
+    repeatCount < 10 -> 20_000L
+    else -> 30_000L
+}
 
 @Composable
 fun PlayerOsd(
@@ -76,12 +86,18 @@ fun PlayerOsd(
     onToggleFavorite: () -> Unit,
     onOpenInVlc: () -> Unit,
     onUserInteraction: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSeekTo: (Long) -> Unit = { pos -> onSeekBy(pos - uiState.positionMs) }
 ) {
     val playPauseFocus = remember { FocusRequester() }
     val isLive = target.kind == CatalogueKind.LIVE
+    val canSwitchFormat = PlaybackFallback.supportsFormatSwitch(target.kind, target.directUrl)
 
-    LaunchedEffect(Unit) { runCatching { playPauseFocus.requestFocus() } }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        withFrameNanos { }
+        runCatching { playPauseFocus.requestFocus() }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -89,7 +105,7 @@ fun PlayerOsd(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .background(Brush.verticalGradient(listOf(PlayerPalette.ScrimTop, Color.Transparent)))
-                .padding(horizontal = 40.dp, vertical = 28.dp)
+                .padding(horizontal = 36.dp, vertical = 28.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -116,7 +132,7 @@ fun PlayerOsd(
                     modifier = Modifier.weight(1f)
                 )
                 StatusBadge(
-                    text = if (isLive) PlaybackFallback.shortFormatName(uiState.activeFormat) else uiState.aspect.label,
+                    text = if (canSwitchFormat) PlaybackFallback.shortFormatName(uiState.activeFormat) else uiState.aspect.label,
                     background = Color(0xCC334155)
                 )
                 if (uiState.isBuffering) {
@@ -138,20 +154,21 @@ fun PlayerOsd(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .background(Brush.verticalGradient(listOf(Color.Transparent, PlayerPalette.ScrimBottom)))
-                .padding(horizontal = 24.dp, vertical = 24.dp),
+                .padding(horizontal = 36.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (!isLive) {
                 OsdSeekBar(
                     positionMs = uiState.positionMs,
                     durationMs = uiState.durationMs,
-                    onSeekBy = { onUserInteraction(); onSeekBy(it) },
-                    onTogglePlayPause = { onUserInteraction(); onTogglePlayPause() }
+                    onSeekTo = onSeekTo,
+                    onTogglePlayPause = { onUserInteraction(); onTogglePlayPause() },
+                    onUserInteraction = onUserInteraction
                 )
             }
             LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                contentPadding = PaddingValues(end = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (isLive) {
@@ -170,7 +187,9 @@ fun PlayerOsd(
                 }
                 if (isLive) {
                     item { OsdActionButton("Next Ch", Icons.Rounded.SkipNext, { onUserInteraction(); onNextChannel() }, enabled = canSwitchChannels) }
-                    item { OsdActionButton(if (uiState.activeFormat.apiValue == "m3u8") "HLS" else "TS", Icons.Rounded.SwapHoriz, { onUserInteraction(); onToggleFormat() }) }
+                    if (canSwitchFormat) {
+                        item { OsdActionButton(if (uiState.activeFormat.apiValue == "m3u8") "HLS" else "TS", Icons.Rounded.SwapHoriz, { onUserInteraction(); onToggleFormat() }) }
+                    }
                 } else {
                     item { OsdActionButton("+10s", Icons.Rounded.Forward10, { onUserInteraction(); onSeekBy(10_000L) }) }
                 }
@@ -195,18 +214,40 @@ fun PlayerOsd(
 private fun OsdSeekBar(
     positionMs: Long,
     durationMs: Long,
-    onSeekBy: (Long) -> Unit,
-    onTogglePlayPause: () -> Unit
+    onSeekTo: (Long) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onUserInteraction: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
-    val fraction = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    var scrubPositionMs by remember { mutableStateOf<Long?>(null) }
+    var scrubTick by remember { mutableIntStateOf(0) }
+    val currentOnSeekTo by rememberUpdatedState(onSeekTo)
+    val currentDurationMs by rememberUpdatedState(durationMs)
+
+    LaunchedEffect(scrubPositionMs, scrubTick) {
+        val pending = scrubPositionMs ?: return@LaunchedEffect
+        delay(250L)
+        currentOnSeekTo(pending)
+        scrubPositionMs = null
+    }
+
+    val displayedPositionMs = scrubPositionMs ?: positionMs
+    val fraction = if (durationMs > 0L) (displayedPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+
+    val commitPendingSeek = {
+        val pending = scrubPositionMs
+        if (pending != null) {
+            scrubPositionMs = null
+            currentOnSeekTo(pending)
+        }
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text(PlaybackFallback.formatDurationMs(positionMs), color = PlayerPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(PlaybackFallback.formatDurationMs(displayedPositionMs), color = PlayerPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -214,13 +255,44 @@ private fun OsdSeekBar(
                 .clip(CircleShape)
                 .background(Color(0x66FFFFFF))
                 .border(if (focused) 2.dp else 0.dp, if (focused) PlayerPalette.FocusRing else Color.Transparent, CircleShape)
-                .onFocusChanged { focused = it.isFocused }
+                .onFocusChanged { state ->
+                    val wasFocused = focused
+                    focused = state.isFocused
+                    if (wasFocused && !state.isFocused) {
+                        commitPendingSeek()
+                    }
+                }
                 .onPreviewKeyEvent { event ->
+                    val keyCode = event.nativeKeyEvent.keyCode
+                    if (event.type == KeyEventType.KeyUp) {
+                        return@onPreviewKeyEvent when (keyCode) {
+                            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                commitPendingSeek()
+                                true
+                            }
+                            else -> false
+                        }
+                    }
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (event.nativeKeyEvent.keyCode) {
-                        KeyEvent.KEYCODE_DPAD_LEFT -> { onSeekBy(-10_000L); true }
-                        KeyEvent.KEYCODE_DPAD_RIGHT -> { onSeekBy(10_000L); true }
-                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { onTogglePlayPause(); true }
+                    val repeatCount = event.nativeKeyEvent.repeatCount
+                    when (keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            val step = computeSeekStepMs(repeatCount)
+                            val delta = if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -step else step
+                            val base = scrubPositionMs ?: positionMs
+                            scrubPositionMs = PlaybackFallback.clampSeekPosition(base + delta, currentDurationMs)
+                            scrubTick++
+                            onUserInteraction()
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER,
+                        KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                            if (repeatCount > 0) return@onPreviewKeyEvent true
+                            commitPendingSeek()
+                            onTogglePlayPause()
+                            true
+                        }
                         else -> false
                     }
                 }

@@ -4,13 +4,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -21,7 +22,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +38,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -42,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Text
+import kotlinx.coroutines.launch
 import org.iptvnator.androidtv.ui.theme.LocalTvPalette
 
 @Composable
@@ -53,21 +58,42 @@ fun TvTextInputDialog(
     helperText: String = "",
     isSecret: Boolean = false,
     quickSuggestions: List<String> = emptyList(),
+    validator: ((String) -> String?)? = null,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = LocalTvPalette.current
+    val scope = rememberCoroutineScope()
     var text by remember(initialValue) { mutableStateOf(initialValue) }
+    var validationError by remember(initialValue) { mutableStateOf<String?>(null) }
     val applyFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+    val firstSuggestionFocus = remember { FocusRequester() }
     val inputFocus = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
+    val handleDismiss = {
+        keyboardController?.hide()
+        onDismiss()
+    }
+    val handleConfirm = {
+        val trimmed = text.trim()
+        val error = validator?.invoke(trimmed)
+        if (error != null) {
+            validationError = error
+        } else {
+            keyboardController?.hide()
+            onConfirm(trimmed)
+        }
+    }
+
     LaunchedEffect(Unit) {
+        withFrameNanos { }
         runCatching { applyFocus.requestFocus() }
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = handleDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Column(
@@ -90,15 +116,19 @@ fun TvTextInputDialog(
             }
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = {
+                    text = it
+                    validationError = null
+                },
                 singleLine = true,
                 placeholder = { Text(placeholder, color = palette.textMuted, fontSize = 15.sp) },
                 visualTransformation = if (isSecret) PasswordVisualTransformation() else VisualTransformation.None,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = {
-                    keyboardController?.hide()
-                    onConfirm(text.trim())
-                }),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (isSecret) KeyboardType.Password else KeyboardType.Text,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(onDone = { handleConfirm() }),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = palette.textPrimary,
                     unfocusedTextColor = palette.textPrimary,
@@ -114,24 +144,36 @@ fun TvTextInputDialog(
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
                             keyboardController?.hide()
-                            if (quickSuggestions.isEmpty()) {
-                                runCatching { applyFocus.requestFocus() }
-                                true
+                            if (quickSuggestions.isNotEmpty()) {
+                                if (runCatching { firstSuggestionFocus.requestFocus() }.isFailure) {
+                                    runCatching { applyFocus.requestFocus() }
+                                }
                             } else {
-                                false
+                                runCatching { applyFocus.requestFocus() }
                             }
+                            true
                         } else {
                             false
                         }
                     }
             )
+            validationError?.let { err ->
+                Text(text = err, fontSize = 13.sp, color = palette.danger)
+            }
             if (quickSuggestions.isNotEmpty()) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(quickSuggestions) { suggestion ->
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    itemsIndexed(quickSuggestions) { index, suggestion ->
                         TvChip(
                             label = suggestion,
                             selected = text == suggestion,
-                            onClick = { text = suggestion }
+                            onClick = {
+                                text = suggestion
+                                validationError = null
+                            },
+                            modifier = if (index == 0) Modifier.focusRequester(firstSuggestionFocus) else Modifier
                         )
                     }
                 }
@@ -142,15 +184,31 @@ fun TvTextInputDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (text.isNotEmpty()) {
-                    TvActionButton(label = "Clear", onClick = { text = "" })
+                    TvActionButton(
+                        label = "Clear",
+                        onClick = {
+                            keyboardController?.hide()
+                            runCatching { cancelFocus.requestFocus() }
+                            text = ""
+                            validationError = null
+                            scope.launch {
+                                withFrameNanos { }
+                                runCatching { cancelFocus.requestFocus() }
+                            }
+                        }
+                    )
                     Spacer(modifier = Modifier.width(10.dp))
                 }
-                TvActionButton(label = "Cancel", onClick = onDismiss)
+                TvActionButton(
+                    label = "Cancel",
+                    onClick = handleDismiss,
+                    modifier = Modifier.focusRequester(cancelFocus)
+                )
                 Spacer(modifier = Modifier.width(10.dp))
                 TvActionButton(
                     label = confirmLabel,
                     primary = true,
-                    onClick = { onConfirm(text.trim()) },
+                    onClick = handleConfirm,
                     modifier = Modifier.focusRequester(applyFocus)
                 )
             }

@@ -242,4 +242,195 @@ class TvAppViewModelTest {
         assertEquals(TvDestination.HOME, vm.navState.value.destination)
         assertEquals(FavoriteFilter.ALL, vm.favoritesState.value.filter)
     }
+
+    @Test
+    fun focusRestoreTokensAndHomeInitialFocusWorkProperly() {
+        val vm = TvAppViewModel()
+        assertFalse(vm.homeInitialFocused)
+        assertFalse(vm.hasPendingFocusRestore(TvDestination.LIVE))
+
+        vm.markHomeInitialFocused()
+        assertTrue(vm.homeInitialFocused)
+
+        vm.selectDestination(TvDestination.LIVE, focusContent = true)
+        assertTrue(vm.hasPendingFocusRestore(TvDestination.LIVE))
+        vm.consumeFocusRestore(TvDestination.LIVE)
+        assertFalse(vm.hasPendingFocusRestore(TvDestination.LIVE))
+
+        // Returning to HOME with focusContent = false must not leave a pending restore token
+        vm.selectDestination(TvDestination.HOME, focusContent = false)
+        assertEquals(TvDestination.HOME, vm.navState.value.destination)
+        assertFalse(vm.hasPendingFocusRestore(TvDestination.HOME))
+        assertTrue(vm.homeInitialFocused)
+
+        // Detail focus restore token increments on playback exit and resets on openDetail/disconnect
+        val item = seriesItem("s-99")
+        vm.openDetail("src-1", item)
+        assertFalse(vm.hasPendingDetailFocusRestore())
+        vm.startPlayback(PlaybackTarget("src-1", "ep-1", "Ep 1", CatalogueKind.SERIES, seriesId = item.id))
+        vm.exitPlayback()
+        assertTrue(vm.hasPendingDetailFocusRestore())
+        vm.consumeDetailFocusRestore()
+        assertFalse(vm.hasPendingDetailFocusRestore())
+
+        vm.startPlayback(PlaybackTarget("src-1", "ep-2", "Ep 2", CatalogueKind.SERIES, seriesId = item.id))
+        vm.exitPlayback()
+        assertTrue(vm.hasPendingDetailFocusRestore())
+        vm.openDetail("src-1", seriesItem("s-100"))
+        assertFalse(vm.hasPendingDetailFocusRestore())
+
+        vm.onDisconnected()
+        assertFalse(vm.homeInitialFocused)
+        assertFalse(vm.hasPendingFocusRestore(TvDestination.HOME))
+        assertFalse(vm.hasPendingDetailFocusRestore())
+    }
+
+    @Test
+    fun selectDestinationHomeWithoutFocusContentMarksInitialFocusedEvenOnFreshViewModel() {
+        val vm = TvAppViewModel()
+        assertFalse(vm.homeInitialFocused)
+        vm.selectDestination(TvDestination.HOME, focusContent = false)
+        assertTrue(vm.homeInitialFocused)
+        assertFalse(vm.hasPendingFocusRestore(TvDestination.HOME))
+    }
+
+    @Test
+    fun updateDetailForOnlyMutatesMatchingSession() {
+        val vm = TvAppViewModel()
+        val series = seriesItem("s-10", "Original")
+        // Null detailSession should be a no-op
+        vm.updateDetailFor("src-1", CatalogueKind.SERIES, "s-10") { it.copy(selectedSeason = 4) }
+        assertNull(vm.navState.value.detailSession)
+
+        vm.openDetail("src-1", series)
+        vm.updateDetailFor("src-2", CatalogueKind.SERIES, "s-10") { it.copy(selectedSeason = 2) }
+        vm.updateDetailFor("src-1", CatalogueKind.MOVIE, "s-10") { it.copy(selectedSeason = 3) }
+        vm.updateDetailFor("src-1", CatalogueKind.SERIES, "s-999") { it.copy(selectedSeason = 4) }
+        assertEquals(1, vm.navState.value.detailSession?.selectedSeason)
+
+        vm.updateDetailFor("src-1", CatalogueKind.SERIES, "s-10") {
+            it.copy(isLoading = false, loaded = true, selectedSeason = 5)
+        }
+        assertEquals(5, vm.navState.value.detailSession?.selectedSeason)
+        assertTrue(vm.navState.value.detailSession?.loaded == true)
+    }
+
+    @Test
+    fun onInstanceOrSourceChangedResetsOnEitherChangeAndTracksSyncState() {
+        val vm = TvAppViewModel()
+        assertFalse(vm.attemptedAutoConnect)
+        vm.markAutoConnectAttempted()
+        assertTrue(vm.attemptedAutoConnect)
+
+        vm.onInstanceOrSourceChanged("inst-1", "src-1")
+        vm.setLastSyncedKey("inst-1:src-1")
+        val initialGen = vm.contextGeneration
+        vm.updateHome { it.copy(loadedSourceId = "src-1", loadedReloadKey = 0, hasLoaded = true, liveItems = listOf(liveItem("1"))) }
+        vm.updateLive { it.copy(selectedCategoryId = "cat-1", hasLoaded = true, loadedSourceId = "src-1", loadedCategoryId = "cat-1", loadedReloadKey = 0) }
+        vm.openDetail("src-1", seriesItem("s-1"))
+
+        // Same instance & source keeps state
+        vm.onInstanceOrSourceChanged("inst-1", "src-1")
+        assertEquals(initialGen, vm.contextGeneration)
+        assertEquals("inst-1:src-1", vm.lastSyncedKey)
+        assertTrue(vm.homeState.value.hasLoaded)
+        assertNotNull(vm.navState.value.detailSession)
+
+        // Blank instance update does not reset state
+        vm.onInstanceOrSourceChanged("", "src-1")
+        assertEquals(initialGen, vm.contextGeneration)
+        assertTrue(vm.homeState.value.hasLoaded)
+
+        // Instance change with identical sourceId resets caches and bumps generation
+        vm.onInstanceOrSourceChanged("inst-2", "src-1")
+        assertEquals(initialGen + 1, vm.contextGeneration)
+        assertEquals("", vm.lastSyncedKey)
+        assertFalse(vm.homeState.value.hasLoaded)
+        assertEquals(LIVE_ALL_ID, vm.liveState.value.selectedCategoryId)
+        assertNull(vm.navState.value.detailSession)
+
+        // Source change with same instance also resets caches and bumps generation
+        vm.setLastSyncedKey("inst-2:src-1")
+        vm.updateHome { it.copy(loadedSourceId = "src-1", loadedReloadKey = 0, hasLoaded = true) }
+        vm.onInstanceOrSourceChanged("inst-2", "src-2")
+        assertEquals(initialGen + 2, vm.contextGeneration)
+        assertEquals("", vm.lastSyncedKey)
+        assertFalse(vm.homeState.value.hasLoaded)
+
+        vm.setLastSyncedKey("inst-2:src-2")
+        vm.onDisconnected()
+        assertEquals(initialGen + 3, vm.contextGeneration)
+        assertEquals("", vm.lastSyncedKey)
+        assertFalse(vm.attemptedAutoConnect)
+    }
+
+    @Test
+    fun saveScrollPositionClampsNegativeValuesToZero() {
+        val vm = TvAppViewModel()
+        vm.saveScrollPosition(TvAppViewModel.KEY_CATALOG_MOVIE, index = -5, offset = -120)
+        assertEquals(ScrollPosition(0, 0), vm.getScrollPosition(TvAppViewModel.KEY_CATALOG_MOVIE))
+
+        vm.saveScrollPosition(TvAppViewModel.KEY_CATALOG_MOVIE, index = 7, offset = -3)
+        assertEquals(ScrollPosition(7, 0), vm.getScrollPosition(TvAppViewModel.KEY_CATALOG_MOVIE))
+
+        vm.saveScrollPosition(TvAppViewModel.KEY_CATALOG_MOVIE, index = -2, offset = 40)
+        assertEquals(ScrollPosition(0, 40), vm.getScrollPosition(TvAppViewModel.KEY_CATALOG_MOVIE))
+    }
+
+    @Test
+    fun isLoadedForNegativeMatrixRejectsMismatchedState() {
+        val home = HomeTabState(loadedSourceId = "src-1", loadedReloadKey = 1, hasLoaded = true, reloadKey = 1)
+        assertTrue(home.isLoadedFor("src-1"))
+        assertFalse(home.isLoadedFor("src-2"))
+        assertFalse(home.copy(hasLoaded = false).isLoadedFor("src-1"))
+        assertFalse(home.copy(reloadKey = 2).isLoadedFor("src-1"))
+
+        val live = LiveTabState(
+            loadedSourceId = "src-1",
+            loadedCategoryId = "cat-1",
+            loadedReloadKey = 1,
+            hasLoaded = true,
+            selectedCategoryId = "cat-1",
+            reloadKey = 1
+        )
+        assertTrue(live.isLoadedFor("src-1"))
+        assertFalse(live.isLoadedFor("src-2"))
+        assertFalse(live.copy(hasLoaded = false).isLoadedFor("src-1"))
+        assertFalse(live.copy(selectedCategoryId = "cat-2").isLoadedFor("src-1"))
+        assertFalse(live.copy(reloadKey = 2).isLoadedFor("src-1"))
+
+        val catalog = CatalogTabState(
+            loadedSourceId = "src-1",
+            loadedCategoryId = "cat-m",
+            loadedSort = CatalogueSort.TITLE,
+            loadedReloadKey = 3,
+            hasLoaded = true,
+            selectedCategoryId = "cat-m",
+            sort = CatalogueSort.TITLE,
+            reloadKey = 3
+        )
+        assertTrue(catalog.isLoadedFor("src-1"))
+        assertFalse(catalog.isLoadedFor("src-2"))
+        assertFalse(catalog.copy(hasLoaded = false).isLoadedFor("src-1"))
+        assertFalse(catalog.copy(selectedCategoryId = "").isLoadedFor("src-1"))
+        assertFalse(catalog.copy(sort = CatalogueSort.RECENT).isLoadedFor("src-1"))
+        assertFalse(catalog.copy(reloadKey = 4).isLoadedFor("src-1"))
+
+        val search = SearchTabState(
+            loadedSourceId = "src-1",
+            loadedQuery = "news",
+            loadedScope = SearchScope.LIVE,
+            loadedTrigger = 2,
+            hasSearched = true,
+            submittedQuery = "  news  ",
+            scopeFilter = SearchScope.LIVE,
+            searchTrigger = 2
+        )
+        assertTrue(search.isLoadedFor("src-1"))
+        assertFalse(search.isLoadedFor("src-2"))
+        assertFalse(search.copy(hasSearched = false).isLoadedFor("src-1"))
+        assertFalse(search.copy(submittedQuery = "sports").isLoadedFor("src-1"))
+        assertFalse(search.copy(scopeFilter = SearchScope.ALL).isLoadedFor("src-1"))
+        assertFalse(search.copy(searchTrigger = 3).isLoadedFor("src-1"))
+    }
 }

@@ -77,7 +77,8 @@ data class SourceSummary(
     val serverUrl: String = "",
     val username: String = "",
     val password: String = "",
-    val playlistUrl: String = ""
+    val playlistUrl: String = "",
+    val userAgent: String = ""
 ) {
     val isXtream: Boolean get() = kind.equals("xtream", ignoreCase = true)
     val isM3u: Boolean get() = kind.equals("m3u", ignoreCase = true)
@@ -103,7 +104,10 @@ data class CatalogueItem(
     val rating: String = "",
     val added: String = "",
     val directUrl: String = ""
-)
+) {
+    override fun toString(): String =
+        "CatalogueItem(id='$id', name='$name', kind=$kind, categoryId='$categoryId', containerExtension='$containerExtension', rating='$rating', directUrl='${if (directUrl.isNotBlank()) "***" else ""}')"
+}
 
 @Serializable
 data class CataloguePage(
@@ -112,7 +116,7 @@ data class CataloguePage(
     val page: Int = 0,
     val limit: Int = 40,
     val total: Int = 0,
-    val revision: Int = 0,
+    val revision: Long = 0L,
     val sourceEtag: String = ""
 ) {
     val hasMore: Boolean get() = (page + 1) * limit < total
@@ -131,7 +135,8 @@ data class VodDetails(
     val backdropUrl: String = "",
     val cast: String = "",
     val director: String = "",
-    val containerExtension: String = "mp4"
+    val containerExtension: String = "",
+    val directSource: String = ""
 )
 
 @Serializable
@@ -149,7 +154,8 @@ data class EpisodeInfo(
     val plot: String = "",
     val duration: String = "",
     val imageUrl: String = "",
-    val containerExtension: String = "mp4"
+    val containerExtension: String = "mp4",
+    val directSource: String = ""
 )
 
 @Serializable
@@ -201,7 +207,8 @@ data class FavoriteItem(
     val imageUrl: String = "",
     val containerExtension: String = "mp4",
     val categoryId: String = "",
-    val addedAtMs: Long = 0L
+    val addedAtMs: Long = 0L,
+    val directUrl: String = ""
 ) {
     val compositeKey: String get() = "$sourceId:${kind.apiValue}:$itemId"
 }
@@ -215,7 +222,8 @@ data class HistoryItem(
     val imageUrl: String = "",
     val containerExtension: String = "mp4",
     val seriesId: String = "",
-    val watchedAtMs: Long = 0L
+    val watchedAtMs: Long = 0L,
+    val directUrl: String = ""
 ) {
     val compositeKey: String get() = "$sourceId:${kind.apiValue}:$itemId"
 }
@@ -231,13 +239,15 @@ data class PlaybackProgress(
     val seriesId: String = "",
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    val directUrl: String = "",
+    val watched: Boolean = false
 ) {
     val compositeKey: String get() = "$sourceId:${kind.apiValue}:$itemId"
     val fraction: Float
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
     val isFinished: Boolean
-        get() = durationMs > 0L && positionMs >= (durationMs * 0.95).toLong()
+        get() = watched || (durationMs > 0L && positionMs >= (durationMs * 0.90).toLong())
 }
 
 @Serializable
@@ -251,7 +261,10 @@ data class PlaybackTarget(
     val seriesId: String = "",
     val startPositionMs: Long = 0L,
     val directUrl: String = ""
-)
+) {
+    override fun toString(): String =
+        "PlaybackTarget(sourceId='$sourceId', itemId='$itemId', title='$title', kind=$kind, containerExtension='$containerExtension', seriesId='$seriesId', startPositionMs=$startPositionMs, directUrl='${if (directUrl.isNotBlank()) "***" else ""}')"
+}
 
 @Serializable
 data class AppSettings(

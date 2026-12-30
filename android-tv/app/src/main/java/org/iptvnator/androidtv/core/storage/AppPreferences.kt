@@ -2,6 +2,7 @@ package org.iptvnator.androidtv.core.storage
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -21,12 +22,14 @@ import org.iptvnator.androidtv.core.model.PlaybackProgress
 import org.iptvnator.androidtv.core.model.PlayerBackend
 import org.iptvnator.androidtv.core.model.StreamFormat
 import org.iptvnator.androidtv.core.model.TvThemeId
+import org.iptvnator.androidtv.core.model.VideoAspect
 import org.iptvnator.androidtv.core.network.lenientJson
 import java.io.IOException
 import java.util.UUID
 
 private val Context.iptvnatorTvDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "iptvnator_tv_prefs"
+    name = "iptvnator_tv_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
 
 class AppPreferences internal constructor(
@@ -46,10 +49,10 @@ class AppPreferences internal constructor(
         val autoFallbackFormat = booleanPreferencesKey("auto_fallback_format")
         val hiddenCategories = stringSetPreferencesKey("hidden_categories")
         val deviceId = stringPreferencesKey("device_id")
-        val favoritesJson = stringPreferencesKey("favorites_json")
-        val historyJson = stringPreferencesKey("history_json")
-        val progressJson = stringPreferencesKey("progress_json")
     }
+
+    @Volatile
+    private var cachedDeviceId: String? = null
 
     val settingsFlow: Flow<AppSettings> = dataStore.data
         .catch { err ->
@@ -76,45 +79,68 @@ class AppPreferences internal constructor(
     }
 
     suspend fun getOrCreateDeviceId(): String {
+        cachedDeviceId?.let { return it }
+        val existing = safePrefs()[Keys.deviceId]
+        if (!existing.isNullOrBlank()) {
+            cachedDeviceId = existing
+            return existing
+        }
         var resolved = ""
         dataStore.edit { prefs ->
-            val existing = prefs[Keys.deviceId]
-            if (!existing.isNullOrBlank()) {
-                resolved = existing
+            val current = prefs[Keys.deviceId]
+            if (!current.isNullOrBlank()) {
+                resolved = current
             } else {
                 resolved = "androidtv-${UUID.randomUUID()}"
                 prefs[Keys.deviceId] = resolved
             }
         }
+        cachedDeviceId = resolved
         return resolved
     }
 
-    suspend fun loadLocalFavorites(): List<FavoriteItem> = readJsonList(Keys.favoritesJson)
+    suspend fun loadLocalFavorites(scope: String = DEFAULT_SCOPE): List<FavoriteItem> =
+        readJsonList(scopedKey(FAVORITES_BASE_KEY, scope))
 
-    suspend fun saveLocalFavorites(items: List<FavoriteItem>) {
+    suspend fun saveLocalFavorites(items: List<FavoriteItem>, scope: String = DEFAULT_SCOPE) {
+        val key = scopedKey(FAVORITES_BASE_KEY, scope)
         dataStore.edit { prefs ->
-            prefs[Keys.favoritesJson] = lenientJson.encodeToString(items)
+            prefs[key] = lenientJson.encodeToString(items)
         }
     }
 
-    suspend fun loadLocalHistory(): List<HistoryItem> = readJsonList(Keys.historyJson)
+    suspend fun loadLocalHistory(scope: String = DEFAULT_SCOPE): List<HistoryItem> =
+        readJsonList(scopedKey(HISTORY_BASE_KEY, scope))
 
-    suspend fun saveLocalHistory(items: List<HistoryItem>) {
+    suspend fun saveLocalHistory(items: List<HistoryItem>, scope: String = DEFAULT_SCOPE) {
+        val key = scopedKey(HISTORY_BASE_KEY, scope)
         dataStore.edit { prefs ->
-            prefs[Keys.historyJson] = lenientJson.encodeToString(items)
+            prefs[key] = lenientJson.encodeToString(items)
         }
     }
 
-    suspend fun loadLocalProgress(): Map<String, PlaybackProgress> {
-        val raw = safePrefs().get(Keys.progressJson) ?: return emptyMap()
+    suspend fun loadLocalProgress(scope: String = DEFAULT_SCOPE): Map<String, PlaybackProgress> {
+        val raw = safePrefs()[scopedKey(PROGRESS_BASE_KEY, scope)] ?: return emptyMap()
         return runCatching {
             lenientJson.decodeFromString<Map<String, PlaybackProgress>>(raw)
         }.getOrDefault(emptyMap())
     }
 
-    suspend fun saveLocalProgress(progress: Map<String, PlaybackProgress>) {
+    suspend fun saveLocalProgress(
+        progress: Map<String, PlaybackProgress>,
+        scope: String = DEFAULT_SCOPE
+    ) {
+        val bounded = if (progress.size > MAX_PERSISTED_PROGRESS) {
+            progress.entries
+                .sortedByDescending { it.value.updatedAtMs }
+                .take(MAX_PERSISTED_PROGRESS)
+                .associate { it.key to it.value }
+        } else {
+            progress
+        }
+        val key = scopedKey(PROGRESS_BASE_KEY, scope)
         dataStore.edit { prefs ->
-            prefs[Keys.progressJson] = lenientJson.encodeToString(progress)
+            prefs[key] = lenientJson.encodeToString(bounded)
         }
     }
 
@@ -124,6 +150,13 @@ class AppPreferences internal constructor(
             prefs.remove(Keys.accessToken)
             prefs.remove(Keys.activeSourceId)
             prefs[Keys.activeProfileId] = "default"
+            val userDataKeys = prefs.asMap().keys.filter { key ->
+                val name = key.name
+                name == FAVORITES_BASE_KEY || name.startsWith("${FAVORITES_BASE_KEY}_") ||
+                    name == HISTORY_BASE_KEY || name.startsWith("${HISTORY_BASE_KEY}_") ||
+                    name == PROGRESS_BASE_KEY || name.startsWith("${PROGRESS_BASE_KEY}_")
+            }
+            userDataKeys.forEach { prefs.remove(it) }
         }
     }
 
@@ -146,7 +179,7 @@ class AppPreferences internal constructor(
         activeSourceId = this[Keys.activeSourceId].orEmpty(),
         activeProfileId = this[Keys.activeProfileId]?.ifBlank { "default" } ?: "default",
         streamFormat = parseEnum(this[Keys.streamFormat], StreamFormat.HLS),
-        videoAspect = parseEnum(this[Keys.videoAspect], org.iptvnator.androidtv.core.model.VideoAspect.FIT),
+        videoAspect = parseEnum(this[Keys.videoAspect], VideoAspect.FIT),
         playerBackend = parseEnum(this[Keys.playerBackend], PlayerBackend.MEDIA3),
         themeId = parseEnum(this[Keys.themeId], TvThemeId.GRAPHITE),
         autoFallbackFormat = this[Keys.autoFallbackFormat] ?: true,
@@ -156,5 +189,26 @@ class AppPreferences internal constructor(
     private inline fun <reified E : Enum<E>> parseEnum(raw: String?, fallback: E): E {
         if (raw.isNullOrBlank()) return fallback
         return enumValues<E>().firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: fallback
+    }
+
+    companion object {
+        const val DEFAULT_SCOPE = "shared"
+        internal const val MAX_PERSISTED_PROGRESS = 300
+        private const val FAVORITES_BASE_KEY = "favorites_json"
+        private const val HISTORY_BASE_KEY = "history_json"
+        private const val PROGRESS_BASE_KEY = "progress_json"
+        private val unsafeScopeCharRegex = Regex("[^A-Za-z0-9_:-]")
+
+        internal fun sanitizeScope(scope: String): String =
+            scope.trim().replace(unsafeScopeCharRegex, "_")
+
+        private fun scopedKey(base: String, scope: String): Preferences.Key<String> {
+            val trimmed = scope.trim()
+            return if (trimmed.isEmpty() || trimmed == DEFAULT_SCOPE) {
+                stringPreferencesKey(base)
+            } else {
+                stringPreferencesKey("${base}_${sanitizeScope(trimmed)}")
+            }
+        }
     }
 }

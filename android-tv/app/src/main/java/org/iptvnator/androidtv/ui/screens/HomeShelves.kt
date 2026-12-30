@@ -37,7 +37,7 @@ internal fun HomeShelf(
         LazyRow(
             state = listState,
             modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
+            contentPadding = PaddingValues(vertical = 8.dp, horizontal = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             content = content
         )
@@ -48,14 +48,13 @@ internal fun HomeShelf(
 internal fun ContinueWatchingShelf(
     items: List<PlaybackProgress>,
     listState: LazyListState,
-    savedFocusKey: String?,
+    restoreIndex: Int,
     restoreFocus: FocusRequester,
-    onFocusKey: (String) -> Unit,
-    onFocusHero: (HeroBannerData) -> Unit,
+    onFocusItem: (String) -> Unit,
     onOpenDetail: (CatalogueItem) -> Unit
 ) {
     HomeShelf(title = "Continue Watching", count = items.size, listState = listState) {
-        itemsIndexed(items, key = { idx, p -> "cw_${idx}_${p.compositeKey}" }) { _, p ->
+        itemsIndexed(items, key = { idx, p -> "cw_${idx}_${p.compositeKey}" }) { idx, p ->
             val item = p.toCatalogueItem()
             val key = "cw:${p.compositeKey}"
             PosterCard(
@@ -65,23 +64,12 @@ internal fun ContinueWatchingShelf(
                 subtitle = "${formatDurationMs(p.positionMs)} watched",
                 progressFraction = p.fraction,
                 cardWidth = 148.dp,
-                modifier = if (savedFocusKey == key) Modifier.focusRequester(restoreFocus) else Modifier,
-                onFocusChanged = { focused ->
-                    if (focused) {
-                        onFocusKey(key)
-                        onFocusHero(
-                            HeroBannerData(
-                                title = item.name,
-                                badge = "Continue Watching",
-                                metadata = "${kindLabel(item.kind)} · ${formatDurationMs(p.positionMs)}",
-                                imageUrl = item.imageUrl,
-                                progressFraction = p.fraction,
-                                item = item
-                            )
-                        )
-                    }
-                },
-                onClick = { onFocusKey(key); onOpenDetail(item) }
+                modifier = if (idx == restoreIndex) Modifier.focusRequester(restoreFocus) else Modifier,
+                onFocusChanged = { focused -> if (focused) onFocusItem(key) },
+                onClick = {
+                    onFocusItem(key)
+                    onOpenDetail(item)
+                }
             )
         }
     }
@@ -91,15 +79,14 @@ internal fun ContinueWatchingShelf(
 internal fun FavoritesShelf(
     items: List<FavoriteItem>,
     listState: LazyListState,
-    savedFocusKey: String?,
+    restoreIndex: Int,
     restoreFocus: FocusRequester,
-    onFocusKey: (String) -> Unit,
-    onFocusHero: (HeroBannerData) -> Unit,
+    onFocusItem: (String) -> Unit,
     onPlayLive: (item: CatalogueItem, channelList: List<CatalogueItem>, index: Int) -> Unit,
     onOpenDetail: (CatalogueItem) -> Unit
 ) {
     HomeShelf(title = "Favorites", count = items.size, listState = listState) {
-        itemsIndexed(items, key = { idx, f -> "fav_${idx}_${f.compositeKey}" }) { _, f ->
+        itemsIndexed(items, key = { idx, f -> "fav_${idx}_${f.compositeKey}" }) { idx, f ->
             val item = f.toCatalogueItem()
             val isLive = item.kind == CatalogueKind.LIVE
             val key = "fav:${f.compositeKey}"
@@ -111,15 +98,10 @@ internal fun FavoritesShelf(
                 isFavorite = true,
                 cardWidth = if (isLive) 196.dp else 142.dp,
                 aspectRatio = if (isLive) 16f / 9f else 2f / 3f,
-                modifier = if (savedFocusKey == key) Modifier.focusRequester(restoreFocus) else Modifier,
-                onFocusChanged = { focused ->
-                    if (focused) {
-                        onFocusKey(key)
-                        onFocusHero(HeroBannerData(item.name, "Favorite", kindLabel(item.kind), item.imageUrl, item = item))
-                    }
-                },
+                modifier = if (idx == restoreIndex) Modifier.focusRequester(restoreFocus) else Modifier,
+                onFocusChanged = { focused -> if (focused) onFocusItem(key) },
                 onClick = {
-                    onFocusKey(key)
+                    onFocusItem(key)
                     if (isLive) onPlayLive(item, listOf(item), 0) else onOpenDetail(item)
                 }
             )
@@ -131,15 +113,14 @@ internal fun FavoritesShelf(
 internal fun HistoryShelf(
     items: List<HistoryItem>,
     listState: LazyListState,
-    savedFocusKey: String?,
+    restoreIndex: Int,
     restoreFocus: FocusRequester,
-    onFocusKey: (String) -> Unit,
-    onFocusHero: (HeroBannerData) -> Unit,
+    onFocusItem: (String) -> Unit,
     onPlayLive: (item: CatalogueItem, channelList: List<CatalogueItem>, index: Int) -> Unit,
     onOpenDetail: (CatalogueItem) -> Unit
 ) {
     HomeShelf(title = "Recently Viewed", count = items.size, listState = listState) {
-        itemsIndexed(items, key = { idx, h -> "hist_${idx}_${h.compositeKey}" }) { _, h ->
+        itemsIndexed(items, key = { idx, h -> "hist_${idx}_${h.compositeKey}" }) { idx, h ->
             val item = h.toCatalogueItem()
             val isLive = item.kind == CatalogueKind.LIVE
             val key = "hist:${h.compositeKey}"
@@ -150,15 +131,10 @@ internal fun HistoryShelf(
                 subtitle = kindLabel(item.kind),
                 cardWidth = if (isLive) 196.dp else 142.dp,
                 aspectRatio = if (isLive) 16f / 9f else 2f / 3f,
-                modifier = if (savedFocusKey == key) Modifier.focusRequester(restoreFocus) else Modifier,
-                onFocusChanged = { focused ->
-                    if (focused) {
-                        onFocusKey(key)
-                        onFocusHero(HeroBannerData(item.name, "Recently Viewed", kindLabel(item.kind), item.imageUrl, item = item))
-                    }
-                },
+                modifier = if (idx == restoreIndex) Modifier.focusRequester(restoreFocus) else Modifier,
+                onFocusChanged = { focused -> if (focused) onFocusItem(key) },
                 onClick = {
-                    onFocusKey(key)
+                    onFocusItem(key)
                     if (isLive) onPlayLive(item, listOf(item), 0) else onOpenDetail(item)
                 }
             )

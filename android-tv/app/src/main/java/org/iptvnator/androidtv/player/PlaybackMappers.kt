@@ -1,21 +1,48 @@
 package org.iptvnator.androidtv.player
 
+import android.app.ActivityManager
 import android.content.Context
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
+import org.iptvnator.androidtv.BuildConfig
 import org.iptvnator.androidtv.core.model.CatalogueKind
 import org.iptvnator.androidtv.core.model.StreamFormat
 import org.iptvnator.androidtv.core.model.VideoAspect
 import java.util.Locale
+
+internal const val LOW_RAM_THRESHOLD_BYTES: Long = 2L * 1024L * 1024L * 1024L
+internal const val LOW_RAM_TARGET_BUFFER_BYTES: Int = 24 * 1024 * 1024
+internal const val DEFAULT_TARGET_BUFFER_BYTES: Int = 48 * 1024 * 1024
+
+internal fun computeTargetBufferBytes(isLowRamDevice: Boolean, totalMemBytes: Long): Int =
+    if (isLowRamDevice || totalMemBytes <= LOW_RAM_THRESHOLD_BYTES) {
+        LOW_RAM_TARGET_BUFFER_BYTES
+    } else {
+        DEFAULT_TARGET_BUFFER_BYTES
+    }
+
+private fun resolveTargetBufferBytes(context: Context): Int {
+    val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    val isLowRam = runCatching { activityManager?.isLowRamDevice == true }.getOrDefault(false)
+    val totalMem = runCatching {
+        val memInfo = ActivityManager.MemoryInfo()
+        activityManager?.getMemoryInfo(memInfo)
+        memInfo.totalMem
+    }.getOrDefault(0L)
+    return computeTargetBufferBytes(isLowRam, totalMem)
+}
 
 @OptIn(UnstableApi::class)
 internal fun createExoPlayer(
@@ -26,15 +53,27 @@ internal fun createExoPlayer(
         .setAllowCrossProtocolRedirects(true)
         .setConnectTimeoutMs(15_000)
         .setReadTimeoutMs(20_000)
-        .setUserAgent("IPTVnator-AndroidTV/0.1.0")
+        .setUserAgent("IPTVnator-AndroidTV/${BuildConfig.VERSION_NAME}")
+    val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)
+        .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(5))
     val loadControl = DefaultLoadControl.Builder()
-        .setBufferDurationsMs(15_000, 50_000, 2_500, 5_000)
-        .setPrioritizeTimeOverSizeThresholds(true)
+        .setBufferDurationsMs(12_000, 28_000, 2_500, 5_000)
+        .setTargetBufferBytes(resolveTargetBufferBytes(context))
+        .setPrioritizeTimeOverSizeThresholds(false)
         .build()
-    return ExoPlayer.Builder(context)
+    val renderersFactory = DefaultRenderersFactory(context)
+        .setEnableDecoderFallback(true)
+    val audioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+        .build()
+    return ExoPlayer.Builder(context, renderersFactory)
         .setTrackSelector(trackSelector)
         .setLoadControl(loadControl)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+        .setMediaSourceFactory(mediaSourceFactory)
+        .setAudioAttributes(audioAttributes, true)
+        .setHandleAudioBecomingNoisy(true)
+        .setWakeMode(C.WAKE_MODE_NETWORK)
         .build()
 }
 
@@ -43,6 +82,47 @@ fun VideoAspect.toResizeMode(): Int = when (this) {
     VideoAspect.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
     VideoAspect.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
     VideoAspect.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+}
+
+internal fun formatTrackLabel(
+    rawLabel: String?,
+    languageCode: String?,
+    channelCount: Int,
+    trackType: Int,
+    prefix: String,
+    index: Int
+): Pair<String, String> {
+    val lang = languageCode
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && !it.equals(C.LANGUAGE_UNDETERMINED, ignoreCase = true) }
+        .orEmpty()
+    val langName = lang.takeIf { it.isNotEmpty() }
+        ?.let {
+            Locale.forLanguageTag(it)
+                .getDisplayLanguage(Locale.ENGLISH)
+                .ifBlank { it }
+        }
+    val cleanLabel = rawLabel?.trim()?.takeIf { it.isNotEmpty() }
+    val base = when {
+        langName != null && cleanLabel != null ->
+            if (cleanLabel.contains(langName, ignoreCase = true)) cleanLabel
+            else "$langName · $cleanLabel"
+        cleanLabel != null -> cleanLabel
+        langName != null -> langName
+        else -> "$prefix $index"
+    }
+    val channels = when (channelCount) {
+        1 -> "Mono"
+        2 -> "Stereo"
+        6 -> "5.1"
+        8 -> "7.1"
+        else -> null
+    }.takeIf { trackType == C.TRACK_TYPE_AUDIO }
+    val fullLabel = listOfNotNull(
+        base,
+        channels?.takeUnless { base.contains(it, ignoreCase = true) }
+    ).joinToString(" · ")
+    return fullLabel to lang
 }
 
 @OptIn(UnstableApi::class)
@@ -58,27 +138,14 @@ internal fun extractTrackOptions(
         for (trackIdx in 0 until group.length) {
             if (!group.isTrackSupported(trackIdx)) continue
             val fmt = group.getTrackFormat(trackIdx)
-            val lang = fmt.language
-                ?.takeIf { it.isNotBlank() && it != C.LANGUAGE_UNDETERMINED }
-                .orEmpty()
-            val langName = lang.takeIf { it.isNotEmpty() }
-                ?.let {
-                    Locale.forLanguageTag(it)
-                        .getDisplayLanguage(Locale.ENGLISH)
-                        .ifBlank { it }
-                }
-            val channels = when (fmt.channelCount) {
-                1 -> "Mono"
-                2 -> "Stereo"
-                6 -> "5.1"
-                8 -> "7.1"
-                else -> null
-            }.takeIf { trackType == C.TRACK_TYPE_AUDIO }
-            val base = fmt.label?.takeIf { it.isNotBlank() } ?: langName ?: "$prefix $counter"
-            val label = listOfNotNull(
-                base,
-                channels?.takeUnless { base.contains(it, ignoreCase = true) }
-            ).joinToString(" · ")
+            val (label, lang) = formatTrackLabel(
+                rawLabel = fmt.label,
+                languageCode = fmt.language,
+                channelCount = fmt.channelCount,
+                trackType = trackType,
+                prefix = prefix,
+                index = counter
+            )
             result += TrackOption(
                 id = "${prefix.lowercase(Locale.US)}:$groupIdx:$trackIdx",
                 label = label,
@@ -96,7 +163,8 @@ internal fun extractTrackOptions(
 internal fun mapPlaybackError(
     error: PlaybackException,
     kind: CatalogueKind?,
-    format: StreamFormat
+    format: StreamFormat,
+    canSwitchFormat: Boolean = kind == CatalogueKind.LIVE
 ): PlaybackErrorInfo {
     val detail = when (error.errorCode) {
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ->
@@ -120,11 +188,11 @@ internal fun mapPlaybackError(
         else ->
             "Playback stopped unexpectedly (${error.errorCodeName})."
     }
-    val isLive = kind == CatalogueKind.LIVE
+    val allowSwitch = kind == CatalogueKind.LIVE && canSwitchFormat
     return PlaybackErrorInfo(
         title = "Playback error",
         detail = detail,
-        canSwitchFormat = isLive,
-        fallbackFormat = if (isLive) format.toggled() else null
+        canSwitchFormat = allowSwitch,
+        fallbackFormat = if (allowSwitch) format.toggled() else null
     )
 }

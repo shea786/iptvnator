@@ -17,6 +17,7 @@ import org.iptvnator.androidtv.core.model.ProfileInfo
 import org.iptvnator.androidtv.core.model.ServerInstance
 import org.iptvnator.androidtv.core.model.SourceSummary
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 
 data class SourceSyncContext(
@@ -28,10 +29,45 @@ data class SourceSyncContext(
 data class RemoteHistoryResult(
     val scope: SourceSyncContext?,
     val revision: Int,
-    val items: List<HistoryItem>
+    val items: List<HistoryItem>,
+    val cleared: Int = 0
+)
+
+data class PagedSyncPage<T>(
+    val items: List<T>,
+    val revisions: Map<String, Int>,
+    val nextCursor: String?
+)
+
+data class PagedSyncResult<T>(
+    val items: List<T>,
+    val revisions: Map<String, Int> = emptyMap(),
+    val truncated: Boolean = false
+)
+
+data class ActivitySessionState(
+    val sessionId: String,
+    val generation: Int,
+    val sequence: Int
+)
+
+data class OperationApplyResponse(
+    val status: String,
+    val reason: String = "",
+    val revision: Int? = null,
+    val generation: Int? = null,
+    val watched: Boolean? = null
+)
+
+data class HistoryOpResponse(
+    val applied: Boolean,
+    val revision: Int?
 )
 
 private val positiveIntIdRegex = Regex("^[1-9][0-9]*$")
+private val sha256HexRegex = Regex("^[a-fA-F0-9]{64}$")
+
+internal fun isSha256Hex(value: String): Boolean = sha256HexRegex.matches(value)
 
 internal fun parseServerInstance(body: String): ServerInstance {
     val obj = lenientJson.parseToJsonElement(body).asObjOrNull()
@@ -62,7 +98,7 @@ internal fun parseSources(body: String): List<SourceSummary> {
         val src = obj.objOrNull("source") ?: obj
         val id = src.str("id", "_id")
         if (id.isBlank()) return@mapNotNull null
-        val rawKind = src.str("kind").lowercase()
+        val rawKind = src.str("kind").lowercase(Locale.US)
         val normalizedKind = if (rawKind.startsWith("m3u")) "m3u" else rawKind.ifBlank { "xtream" }
         SourceSummary(
             id = id,
@@ -72,7 +108,8 @@ internal fun parseSources(body: String): List<SourceSummary> {
             serverUrl = src.str("serverUrl", "portalUrl"),
             username = src.str("username"),
             password = src.str("password"),
-            playlistUrl = src.str("playlistUrl", "url")
+            playlistUrl = src.str("playlistUrl", "url"),
+            userAgent = src.str("userAgent")
         )
     }
 }
@@ -100,7 +137,7 @@ internal fun parseCatalogPage(
         page = obj.intOrNull("page") ?: fallbackPage,
         limit = obj.intOrNull("limit") ?: fallbackLimit,
         total = obj.intOrNull("total") ?: items.size,
-        revision = (obj.longOrNull("revision") ?: 0L).toInt(),
+        revision = obj.longOrNull("revision") ?: 0L,
         sourceEtag = obj.str("sourceEtag")
     )
 }
@@ -132,7 +169,10 @@ private fun parseCatalogItem(obj: JsonObject, kind: CatalogueKind): CatalogueIte
 internal fun parseProfiles(body: String): List<ProfileInfo> {
     val root = lenientJson.parseToJsonElement(body)
     val list: JsonArray = when (root) {
-        is JsonObject -> root.arrOrNull("profiles") ?: return emptyList()
+        is JsonObject -> {
+            if (root.boolOrNull("enabled") == false) return emptyList()
+            root.arrOrNull("profiles") ?: return emptyList()
+        }
         is JsonArray -> root
         else -> return emptyList()
     }
@@ -161,17 +201,88 @@ internal fun parseSyncContext(body: String): SourceSyncContext? {
     return SourceSyncContext(sourceId, incarnation, provider)
 }
 
-internal fun parseFavorites(body: String, sourceId: String): Pair<List<FavoriteItem>, String?> {
-    val obj = lenientJson.parseToJsonElement(body).asObjOrNull() ?: return emptyList<FavoriteItem>() to null
+internal fun favoriteContentKey(content: JsonObject): String? {
+    return when (content.str("provider")) {
+        "xtream" -> {
+            val kind = content.str("kind")
+            val id = content.str("id")
+            if (kind.isNotBlank() && id.isNotBlank()) "xtream|$kind|$id" else null
+        }
+        "m3u" -> {
+            val hash = content.str("urlHash").lowercase(Locale.US)
+            if (hash.isNotBlank()) "m3u|$hash" else null
+        }
+        else -> null
+    }
+}
+
+internal fun favoriteSyncKey(provider: String, item: FavoriteItem): String? = when (provider) {
+    "xtream" -> if (positiveIntIdRegex.matches(item.itemId)) {
+        "xtream|${item.kind.apiValue}|${item.itemId}"
+    } else null
+    "m3u" -> {
+        val hash = when {
+            item.directUrl.isNotBlank() -> sha256Hex(item.directUrl)
+            isSha256Hex(item.itemId) -> item.itemId.lowercase(Locale.US)
+            else -> return null
+        }
+        "m3u|$hash"
+    }
+    else -> null
+}
+
+internal fun activityContentKey(content: JsonObject): String? {
+    val provider = content.str("provider")
+    val kind = content.str("kind")
+    return when {
+        provider == "xtream" && kind == "episode" -> {
+            val seriesId = content.str("seriesId")
+            val id = content.str("id")
+            if (seriesId.isNotBlank() && id.isNotBlank()) "xtream|episode|$seriesId|$id" else null
+        }
+        provider == "xtream" && kind == "vod" -> {
+            val id = content.str("id")
+            if (id.isNotBlank()) "xtream|vod|$id" else null
+        }
+        provider == "m3u" -> {
+            val hash = content.str("urlHash").lowercase(Locale.US)
+            if (hash.isNotBlank()) "m3u|$hash" else null
+        }
+        else -> null
+    }
+}
+
+internal fun activitySyncKey(progress: PlaybackProgress): String? {
+    if (progress.kind == CatalogueKind.LIVE || !positiveIntIdRegex.matches(progress.itemId)) return null
+    return if (progress.kind == CatalogueKind.SERIES) {
+        if (!positiveIntIdRegex.matches(progress.seriesId)) null
+        else "xtream|episode|${progress.seriesId}|${progress.itemId}"
+    } else {
+        "xtream|vod|${progress.itemId}"
+    }
+}
+
+internal fun parseFavoritesDetailed(body: String, sourceId: String): PagedSyncPage<FavoriteItem> {
+    val obj = lenientJson.parseToJsonElement(body).asObjOrNull()
+        ?: return PagedSyncPage(emptyList(), emptyMap(), null)
     val cursor = obj.str("cursor").ifBlank { null }
+    val revisions = mutableMapOf<String, Int>()
     val entries = obj.arrOrNull("entries")
     if (entries != null) {
         val mapped = entries.mapNotNull { elem ->
             val entry = elem.asObjOrNull() ?: return@mapNotNull null
             val state = entry.objOrNull("state") ?: return@mapNotNull null
-            if (state.boolOrNull("member") == false) return@mapNotNull null
             val content = entry.objOrNull("address")?.objOrNull("content") ?: return@mapNotNull null
-            val id = content.str("id", "urlHash")
+            favoriteContentKey(content)?.let { key ->
+                state.intOrNull("revision")?.let { rev -> revisions[key] = rev }
+            }
+            if (state.boolOrNull("member") == false) return@mapNotNull null
+            val provider = content.str("provider")
+            val id = if (provider == "m3u") {
+                content.str("urlHash").lowercase(Locale.US)
+            } else {
+                content.str("id", "urlHash")
+            }
             if (id.isBlank()) return@mapNotNull null
             val snap = state.objOrNull("snapshot")
             val kind = CatalogueKind.fromApi(content.str("kind").ifBlank { "live" })
@@ -184,7 +295,7 @@ internal fun parseFavorites(body: String, sourceId: String): Pair<List<FavoriteI
                 addedAtMs = snap?.longOrNull("addedAtMs") ?: 0L
             )
         }
-        return mapped to cursor
+        return PagedSyncPage(mapped, revisions, cursor)
     }
     val flat = obj.arrOrNull("items").orEmpty().mapNotNull { elem ->
         val item = elem.asObjOrNull() ?: return@mapNotNull null
@@ -201,12 +312,17 @@ internal fun parseFavorites(body: String, sourceId: String): Pair<List<FavoriteI
             addedAtMs = item.longOrNull("addedAtMs") ?: 0L
         )
     }
-    return flat to cursor
+    return PagedSyncPage(flat, revisions, cursor)
+}
+
+internal fun parseFavorites(body: String, sourceId: String): Pair<List<FavoriteItem>, String?> {
+    val page = parseFavoritesDetailed(body, sourceId)
+    return page.items to page.nextCursor
 }
 
 internal fun parseHistory(body: String, sourceId: String): RemoteHistoryResult {
     val obj = lenientJson.parseToJsonElement(body).asObjOrNull()
-        ?: return RemoteHistoryResult(null, 0, emptyList())
+        ?: return RemoteHistoryResult(null, 0, emptyList(), 0)
     val scope = obj.objOrNull("scope")?.let { sc ->
         val sId = sc.str("sourceId").ifBlank { sourceId }
         val inc = sc.str("sourceIncarnation")
@@ -215,45 +331,71 @@ internal fun parseHistory(body: String, sourceId: String): RemoteHistoryResult {
     }
     val state = obj.objOrNull("state")
     val revision = state?.intOrNull("revision") ?: obj.intOrNull("revision") ?: 0
+    val cleared = state?.intOrNull("cleared") ?: obj.intOrNull("cleared") ?: 0
     val rawItems = state?.arrOrNull("items") ?: obj.arrOrNull("items").orEmpty()
     val items = rawItems.mapNotNull { elem ->
         val entry = elem.asObjOrNull() ?: return@mapNotNull null
         if (entry.boolOrNull("removed") == true) return@mapNotNull null
+        val itemRevision = entry.intOrNull("revision")
+        if ((itemRevision != null && itemRevision <= cleared) || (itemRevision == null && cleared > 0)) {
+            return@mapNotNull null
+        }
         val ref = entry.objOrNull("reference")
         val snap = entry.objOrNull("snapshot")
-        val id = ref?.str("id", "urlHash")?.ifBlank { null } ?: entry.str("itemId", "id")
+        val provider = ref?.str("provider")
+        val id = if (provider == "m3u") {
+            ref.str("urlHash").lowercase(Locale.US)
+        } else {
+            ref?.str("id", "urlHash")?.ifBlank { null } ?: entry.str("itemId", "id")
+        }
         if (id.isBlank()) return@mapNotNull null
         val kindStr = ref?.str("kind")?.ifBlank { null } ?: entry.str("kind")
+        val kind = CatalogueKind.fromApi(kindStr)
+        val seriesId = entry.str("seriesId").ifBlank {
+            if (kind == CatalogueKind.SERIES && provider != "m3u") id else ""
+        }
         HistoryItem(
             sourceId = entry.str("sourceId").ifBlank { sourceId },
             itemId = id,
-            kind = CatalogueKind.fromApi(kindStr),
+            kind = kind,
             name = snap?.str("title")?.ifBlank { null } ?: entry.str("name", "title").ifBlank { id },
             imageUrl = entry.str("imageUrl"),
             containerExtension = entry.str("containerExtension").ifBlank { "mp4" },
-            seriesId = entry.str("seriesId"),
+            seriesId = seriesId,
             watchedAtMs = entry.longOrNull("viewedAt", "watchedAtMs") ?: 0L
         )
-    }
-    return RemoteHistoryResult(scope, revision, items)
+    }.sortedByDescending { it.watchedAtMs }
+    return RemoteHistoryResult(scope, revision, items, cleared)
 }
 
-internal fun parseActivity(body: String, sourceId: String): Pair<List<PlaybackProgress>, String?> {
-    val obj = lenientJson.parseToJsonElement(body).asObjOrNull() ?: return emptyList<PlaybackProgress>() to null
+internal fun parseActivityDetailed(body: String, sourceId: String): PagedSyncPage<PlaybackProgress> {
+    val obj = lenientJson.parseToJsonElement(body).asObjOrNull()
+        ?: return PagedSyncPage(emptyList(), emptyMap(), null)
     val cursor = obj.str("cursor").ifBlank { null }
+    val revisions = mutableMapOf<String, Int>()
     val entries = obj.arrOrNull("entries")
     if (entries != null) {
         val mapped = entries.mapNotNull { elem ->
             val entry = elem.asObjOrNull() ?: return@mapNotNull null
             val content = entry.objOrNull("address")?.objOrNull("content") ?: return@mapNotNull null
             val state = entry.objOrNull("state") ?: return@mapNotNull null
-            val resume = state.objOrNull("resume") ?: return@mapNotNull null
-            val id = content.str("id")
+            activityContentKey(content)?.let { key ->
+                state.intOrNull("revision")?.let { rev -> revisions[key] = rev }
+            }
+            val watched = state.boolOrNull("watched") ?: false
+            val resume = state.objOrNull("resume")
+            if (resume == null && !watched) return@mapNotNull null
+            val provider = content.str("provider")
+            val id = if (provider == "m3u") {
+                content.str("urlHash").lowercase(Locale.US)
+            } else {
+                content.str("id", "urlHash")
+            }
             if (id.isBlank()) return@mapNotNull null
             val kind = if (content.str("kind") == "episode") CatalogueKind.SERIES else CatalogueKind.MOVIE
             val meta = state.objOrNull("positionMetadata")
-            val posSec = resume.doubleOrNull("positionSeconds") ?: 0.0
-            val durSec = resume.doubleOrNull("durationSeconds") ?: 0.0
+            val posSec = resume?.doubleOrNull("positionSeconds") ?: 0.0
+            val durSec = resume?.doubleOrNull("durationSeconds") ?: 0.0
             val updatedRaw = meta?.str("playedAt")?.ifBlank { null } ?: state.str("updatedAt")
             PlaybackProgress(
                 sourceId = entry.objOrNull("address")?.str("sourceId")?.ifBlank { sourceId } ?: sourceId,
@@ -261,12 +403,13 @@ internal fun parseActivity(body: String, sourceId: String): Pair<List<PlaybackPr
                 kind = kind,
                 name = meta?.str("title").orEmpty().ifBlank { id },
                 seriesId = content.str("seriesId"),
-                positionMs = (posSec * 1000.0).toLong(),
-                durationMs = (durSec * 1000.0).toLong(),
-                updatedAtMs = parseIsoOrDateTimeToEpochMs(updatedRaw)
+                positionMs = (posSec * 1000.0).toLong().coerceAtLeast(0L),
+                durationMs = (durSec * 1000.0).toLong().coerceAtLeast(0L),
+                updatedAtMs = parseIsoOrDateTimeToEpochMs(updatedRaw),
+                watched = watched
             )
         }
-        return mapped to cursor
+        return PagedSyncPage(mapped, revisions, cursor)
     }
     val flat = obj.arrOrNull("items").orEmpty().mapNotNull { elem ->
         val item = elem.asObjOrNull() ?: return@mapNotNull null
@@ -282,22 +425,43 @@ internal fun parseActivity(body: String, sourceId: String): Pair<List<PlaybackPr
             seriesId = item.str("seriesId"),
             positionMs = item.longOrNull("positionMs") ?: 0L,
             durationMs = item.longOrNull("durationMs") ?: 0L,
-            updatedAtMs = item.longOrNull("updatedAtMs") ?: 0L
+            updatedAtMs = item.longOrNull("updatedAtMs") ?: 0L,
+            watched = item.boolOrNull("watched") ?: false
         )
     }
-    return flat to cursor
+    return PagedSyncPage(flat, revisions, cursor)
 }
 
-internal fun buildFavoriteReference(provider: String, kind: CatalogueKind, itemId: String): JsonObject? =
-    when (provider) {
-        "xtream" -> if (!positiveIntIdRegex.matches(itemId)) null else buildJsonObject {
-            put("provider", "xtream"); put("kind", kind.apiValue); put("id", itemId)
-        }
-        "m3u" -> buildJsonObject {
-            put("provider", "m3u"); put("version", 1); put("urlHash", sha256Hex(itemId))
-        }
-        else -> null
+internal fun parseActivity(body: String, sourceId: String): Pair<List<PlaybackProgress>, String?> {
+    val page = parseActivityDetailed(body, sourceId)
+    return page.items to page.nextCursor
+}
+
+internal fun buildFavoriteReference(
+    provider: String,
+    kind: CatalogueKind,
+    itemId: String,
+    directUrl: String = ""
+): JsonObject? = when (provider) {
+    "xtream" -> if (!positiveIntIdRegex.matches(itemId)) null else buildJsonObject {
+        put("provider", "xtream")
+        put("kind", kind.apiValue)
+        put("id", itemId)
     }
+    "m3u" -> {
+        val hash = when {
+            directUrl.isNotBlank() -> sha256Hex(directUrl)
+            isSha256Hex(itemId) -> itemId.lowercase(Locale.US)
+            else -> return null
+        }
+        buildJsonObject {
+            put("provider", "m3u")
+            put("version", 1)
+            put("urlHash", hash)
+        }
+    }
+    else -> null
+}
 
 internal fun buildFavoriteOpPayload(
     instanceId: String,
@@ -308,21 +472,26 @@ internal fun buildFavoriteOpPayload(
     isMember: Boolean,
     expectedRevision: Int
 ): JsonObject? {
-    val ref = buildFavoriteReference(context.provider, item.kind, item.itemId) ?: return null
+    val ref = buildFavoriteReference(context.provider, item.kind, item.itemId, item.directUrl) ?: return null
     val title = sanitizeSnapshotTitle(item.name)
+    val categoryId = sanitizeSnapshotCategoryId(item.categoryId)
     return buildJsonObject {
         put("address", buildJsonObject {
-            put("instanceId", instanceId); put("scope", scope)
-            put("sourceId", context.sourceId); put("sourceIncarnation", context.sourceIncarnation)
+            put("instanceId", instanceId)
+            put("scope", scope)
+            put("sourceId", context.sourceId)
+            put("sourceIncarnation", context.sourceIncarnation)
             put("content", ref)
         })
         put("operation", buildJsonObject {
-            put("operationId", UUID.randomUUID().toString()); put("deviceId", deviceId)
-            put("expectedRevision", expectedRevision); put("member", isMember)
-            if (title.isNotEmpty() || item.categoryId.isNotBlank()) {
+            put("operationId", UUID.randomUUID().toString())
+            put("deviceId", deviceId)
+            put("expectedRevision", expectedRevision)
+            put("member", isMember)
+            if (title.isNotEmpty() || categoryId.isNotEmpty()) {
                 put("snapshot", buildJsonObject {
                     if (title.isNotEmpty()) put("title", title)
-                    if (item.categoryId.isNotBlank()) put("categoryId", item.categoryId.take(128))
+                    if (categoryId.isNotEmpty()) put("categoryId", categoryId)
                 })
             }
         })
@@ -337,21 +506,83 @@ internal fun buildHistoryOpPayload(
     item: HistoryItem,
     baseRevision: Int
 ): JsonObject? {
-    val ref = buildFavoriteReference(context.provider, item.kind, item.itemId) ?: return null
+    val refId = if (context.provider == "xtream" && item.kind == CatalogueKind.SERIES) {
+        item.seriesId.ifBlank { item.itemId }
+    } else {
+        item.itemId
+    }
+    val ref = buildFavoriteReference(context.provider, item.kind, refId, item.directUrl) ?: return null
     val title = sanitizeSnapshotTitle(item.name)
     return buildJsonObject {
         put("scope", buildJsonObject {
-            put("instanceId", instanceId); put("sourceId", context.sourceId)
-            put("sourceIncarnation", context.sourceIncarnation); put("provider", context.provider)
+            put("instanceId", instanceId)
+            put("sourceId", context.sourceId)
+            put("sourceIncarnation", context.sourceIncarnation)
+            put("provider", context.provider)
             if (scope != "shared") put("personalScope", scope)
         })
         put("operation", buildJsonObject {
-            put("operationId", UUID.randomUUID().toString()); put("deviceId", deviceId)
-            put("kind", "touch"); put("baseRevision", baseRevision)
+            put("operationId", UUID.randomUUID().toString())
+            put("deviceId", deviceId)
+            put("kind", "touch")
+            put("baseRevision", baseRevision)
             put("viewedAt", item.watchedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis())
             put("reference", ref)
             if (title.isNotEmpty()) put("snapshot", buildJsonObject { put("title", title) })
         })
+    }
+}
+
+private fun buildActivityAddressAndMeta(
+    instanceId: String,
+    scope: String,
+    context: SourceSyncContext,
+    progress: PlaybackProgress
+): Pair<JsonObject, JsonObject>? {
+    if (context.provider != "xtream") return null
+    if (progress.kind == CatalogueKind.LIVE) return null
+    if (!positiveIntIdRegex.matches(progress.itemId)) return null
+    val contentNum = progress.itemId.toLongOrNull() ?: return null
+    val isEpisode = progress.kind == CatalogueKind.SERIES
+    val seriesNum = if (isEpisode) {
+        if (!positiveIntIdRegex.matches(progress.seriesId)) return null
+        progress.seriesId.toLongOrNull() ?: return null
+    } else null
+    val content = buildJsonObject {
+        put("provider", "xtream")
+        if (isEpisode) {
+            put("kind", "episode")
+            put("seriesId", progress.seriesId)
+            put("id", progress.itemId)
+        } else {
+            put("kind", "vod")
+            put("id", progress.itemId)
+        }
+    }
+    val address = buildJsonObject {
+        put("instanceId", instanceId)
+        put("scope", scope)
+        put("sourceId", context.sourceId)
+        put("sourceIncarnation", context.sourceIncarnation)
+        put("content", content)
+    }
+    val title = sanitizeSnapshotTitle(progress.name)
+    val playedAtMs = progress.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+    val meta = buildJsonObject {
+        put("contentXtreamId", contentNum)
+        if (seriesNum != null) put("seriesXtreamId", seriesNum)
+        if (title.isNotEmpty()) put("title", title)
+        put("playedAt", formatEpochMsIsoUtc(playedAtMs))
+    }
+    return address to meta
+}
+
+private fun buildActivityResumeJson(progress: PlaybackProgress): JsonObject {
+    val posSec = (progress.positionMs / 1000L).coerceAtLeast(0L)
+    val durSec = progress.durationMs / 1000L
+    return buildJsonObject {
+        put("positionSeconds", posSec)
+        if (durSec > 0L) put("durationSeconds", durSec)
     }
 }
 
@@ -361,49 +592,96 @@ internal fun buildActivityOpPayload(
     context: SourceSyncContext,
     deviceId: String,
     progress: PlaybackProgress,
-    expectedRevision: Int
+    expectedRevision: Int,
+    preserveWatched: Boolean = false
 ): JsonObject? {
-    if (context.provider != "xtream" || !positiveIntIdRegex.matches(progress.itemId)) return null
-    val isEpisode = progress.seriesId.isNotBlank() && positiveIntIdRegex.matches(progress.seriesId)
-    val content = buildJsonObject {
-        put("provider", "xtream")
-        if (isEpisode) {
-            put("kind", "episode"); put("seriesId", progress.seriesId); put("id", progress.itemId)
-        } else {
-            put("kind", "vod"); put("id", progress.itemId)
-        }
-    }
-    val contentNum = progress.itemId.toLongOrNull() ?: return null
-    val title = sanitizeSnapshotTitle(progress.name)
-    val playedAtMs = progress.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+    val (address, meta) = buildActivityAddressAndMeta(instanceId, scope, context, progress) ?: return null
     return buildJsonObject {
-        put("address", buildJsonObject {
-            put("instanceId", instanceId); put("scope", scope)
-            put("sourceId", context.sourceId); put("sourceIncarnation", context.sourceIncarnation)
-            put("content", content)
-        })
+        put("address", address)
         put("operation", buildJsonObject {
-            put("operationId", UUID.randomUUID().toString()); put("deviceId", deviceId)
-            put("kind", "import"); put("expectedRevision", expectedRevision)
-            put("watched", progress.isFinished)
-            put("resume", buildJsonObject {
-                put("positionSeconds", (progress.positionMs / 1000.0).coerceAtLeast(0.0))
-                if (progress.durationMs > 0L) put("durationSeconds", progress.durationMs / 1000.0)
-            })
-            put("positionMetadata", buildJsonObject {
-                put("contentXtreamId", contentNum)
-                if (isEpisode) put("seriesXtreamId", progress.seriesId.toLong())
-                if (title.isNotEmpty()) put("title", title)
-                put("playedAt", formatEpochMsIsoUtc(playedAtMs))
-            })
+            put("operationId", UUID.randomUUID().toString())
+            put("deviceId", deviceId)
+            put("kind", "import")
+            put("expectedRevision", expectedRevision)
+            put("watched", progress.isFinished || preserveWatched)
+            put("resume", buildActivityResumeJson(progress))
+            put("positionMetadata", meta)
         })
     }
 }
 
-internal fun parseConflictRevision(body: String): Int? = runCatching {
+internal fun buildActivityBeginPayload(
+    instanceId: String,
+    scope: String,
+    context: SourceSyncContext,
+    deviceId: String,
+    progress: PlaybackProgress,
+    expectedRevision: Int,
+    sessionId: String
+): JsonObject? {
+    val (address, meta) = buildActivityAddressAndMeta(instanceId, scope, context, progress) ?: return null
+    return buildJsonObject {
+        put("address", address)
+        put("operation", buildJsonObject {
+            put("operationId", UUID.randomUUID().toString())
+            put("deviceId", deviceId)
+            put("kind", "begin")
+            put("expectedRevision", expectedRevision)
+            put("sessionId", sessionId)
+            put("positionMetadata", meta)
+        })
+    }
+}
+
+internal fun buildActivityCheckpointPayload(
+    instanceId: String,
+    scope: String,
+    context: SourceSyncContext,
+    deviceId: String,
+    progress: PlaybackProgress,
+    generation: Int,
+    sessionId: String,
+    sequence: Int
+): JsonObject? {
+    val (address, meta) = buildActivityAddressAndMeta(instanceId, scope, context, progress) ?: return null
+    return buildJsonObject {
+        put("address", address)
+        put("operation", buildJsonObject {
+            put("operationId", UUID.randomUUID().toString())
+            put("deviceId", deviceId)
+            put("kind", "checkpoint")
+            put("generation", generation)
+            put("sessionId", sessionId)
+            put("sequence", sequence)
+            put("resume", buildActivityResumeJson(progress))
+            put("positionMetadata", meta)
+        })
+    }
+}
+
+internal fun parseOperationApplyResponse(body: String): OperationApplyResponse? = runCatching {
     val obj = lenientJson.parseToJsonElement(body).asObjOrNull() ?: return null
-    if (obj.str("status") == "conflict") obj.objOrNull("state")?.intOrNull("revision") else null
+    val state = obj.objOrNull("state")
+    OperationApplyResponse(
+        status = obj.str("status"),
+        reason = obj.str("reason"),
+        revision = state?.intOrNull("revision"),
+        generation = state?.intOrNull("generation"),
+        watched = state?.boolOrNull("watched")
+    )
 }.getOrNull()
+
+internal fun parseHistoryOpResponse(body: String): HistoryOpResponse? = runCatching {
+    val obj = lenientJson.parseToJsonElement(body).asObjOrNull() ?: return null
+    val applied = obj.boolOrNull("applied") ?: return null
+    HistoryOpResponse(
+        applied = applied,
+        revision = obj.objOrNull("state")?.intOrNull("revision")
+    )
+}.getOrNull()
+
+internal fun parseConflictRevision(body: String): Int? =
+    parseOperationApplyResponse(body)?.takeIf { it.status == "conflict" }?.revision
 
 internal fun extractServerError(body: String, statusCode: Int): Pair<String?, String> {
     val parsed = runCatching { lenientJson.parseToJsonElement(body).asObjOrNull() }.getOrNull()
@@ -417,6 +695,11 @@ internal fun sanitizeSnapshotTitle(raw: String): String =
         .replace("://", " ")
         .trim()
         .take(512)
+
+internal fun sanitizeSnapshotCategoryId(raw: String): String =
+    raw.filter { it.code >= 32 && it.code != 127 }
+        .trim()
+        .take(128)
 
 internal fun sha256Hex(value: String): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))

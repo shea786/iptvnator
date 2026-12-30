@@ -5,17 +5,46 @@ import org.iptvnator.androidtv.core.model.StreamFormat
 import java.net.URI
 import java.util.Locale
 
+internal class LiveRecoveryWindow(
+    private val maxAttempts: Int = 3,
+    private val windowMs: Long = 60_000L
+) {
+    private val timestamps = ArrayDeque<Long>()
+
+    fun tryRecordAttempt(nowMs: Long): Boolean {
+        val cutoff = nowMs - windowMs
+        while (timestamps.isNotEmpty() && timestamps.first() < cutoff) {
+            timestamps.removeFirst()
+        }
+        if (timestamps.size >= maxAttempts) return false
+        timestamps.addLast(nowMs)
+        return true
+    }
+
+    fun reset() {
+        timestamps.clear()
+    }
+}
+
 object PlaybackFallback {
     const val MIN_RESUME_POSITION_MS: Long = 5_000L
     const val MAX_RESUME_FRACTION: Double = 0.95
+
+    private val hlsQueryParamPattern = Regex(
+        "(?i)(?:^|&)(?:format|type|output|ext)=(?:m3u8|hls)(?:&|$)"
+    )
+
+    fun supportsFormatSwitch(kind: CatalogueKind, directUrl: String): Boolean =
+        kind == CatalogueKind.LIVE && directUrl.isBlank()
 
     fun nextFallbackFormat(
         current: StreamFormat,
         kind: CatalogueKind,
         alreadyTried: Boolean,
-        autoFallbackEnabled: Boolean
+        autoFallbackEnabled: Boolean,
+        canSwitchFormat: Boolean = true
     ): StreamFormat? {
-        if (kind != CatalogueKind.LIVE) return null
+        if (kind != CatalogueKind.LIVE || !canSwitchFormat) return null
         if (!autoFallbackEnabled || alreadyTried) return null
         return current.toggled()
     }
@@ -46,9 +75,29 @@ object PlaybackFallback {
     }
 
     fun isHlsUrl(url: String): Boolean {
-        val pathOnly = url.substringBefore('?').substringBefore('#')
-        return pathOnly.endsWith(".m3u8", ignoreCase = true) ||
-            url.contains("m3u8", ignoreCase = true)
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return false
+        val withoutFragment = trimmed.substringBefore('#')
+        val pathOnly = withoutFragment.substringBefore('?')
+        if (pathOnly.endsWith(".m3u8", ignoreCase = true)) return true
+        val query = withoutFragment.substringAfter('?', missingDelimiterValue = "")
+        return query.isNotEmpty() && hlsQueryParamPattern.containsMatchIn(query)
+    }
+
+    fun isExtensionlessStreamUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return false
+        val withoutQuery = trimmed.substringBefore('#').substringBefore('?')
+        val afterScheme = if (withoutQuery.contains("://")) {
+            withoutQuery.substringAfter("://")
+        } else {
+            withoutQuery
+        }
+        val path = afterScheme.substringAfter('/', missingDelimiterValue = "")
+        val lastSegment = path.substringAfterLast('/')
+        if (lastSegment.isEmpty()) return true
+        val dotIdx = lastSegment.lastIndexOf('.')
+        return dotIdx <= 0 || dotIdx == lastSegment.lastIndex
     }
 
     fun redactStreamUrl(url: String): String {

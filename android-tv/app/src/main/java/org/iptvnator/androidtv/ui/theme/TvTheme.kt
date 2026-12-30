@@ -5,6 +5,7 @@ import androidx.compose.material3.darkColorScheme as composeDarkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -111,7 +112,7 @@ fun tvPaletteFor(themeId: TvThemeId): TvPalette = when (themeId) {
 
 val LocalTvPalette = staticCompositionLocalOf { tvPaletteFor(TvThemeId.GRAPHITE) }
 
-private fun buildTvTypography(): Typography = Typography(
+private val TvTypography = Typography(
     displaySmall = TextStyle(
         fontSize = 34.sp,
         lineHeight = 40.sp,
@@ -185,42 +186,46 @@ fun IptvnatorTvTheme(
     themeId: TvThemeId,
     content: @Composable () -> Unit
 ) {
-    val palette = tvPaletteFor(themeId)
-    val tvColors = darkColorScheme(
-        primary = palette.accent,
-        onPrimary = palette.onAccent,
-        secondary = palette.focus,
-        onSecondary = palette.onAccent,
-        background = palette.background,
-        onBackground = palette.textPrimary,
-        surface = palette.surface,
-        onSurface = palette.textPrimary,
-        surfaceVariant = palette.surfaceElevated,
-        onSurfaceVariant = palette.textSecondary,
-        error = palette.danger,
-        onError = palette.background,
-        border = palette.borderSubtle
-    )
-    val composeColors = composeDarkColorScheme(
-        primary = palette.accent,
-        onPrimary = palette.onAccent,
-        secondary = palette.focus,
-        onSecondary = palette.onAccent,
-        background = palette.background,
-        onBackground = palette.textPrimary,
-        surface = palette.surface,
-        onSurface = palette.textPrimary,
-        surfaceVariant = palette.surfaceElevated,
-        onSurfaceVariant = palette.textSecondary,
-        error = palette.danger,
-        onError = palette.background,
-        outline = palette.borderSubtle
-    )
+    val palette = remember(themeId) { tvPaletteFor(themeId) }
+    val tvColors = remember(palette) {
+        darkColorScheme(
+            primary = palette.accent,
+            onPrimary = palette.onAccent,
+            secondary = palette.focus,
+            onSecondary = palette.onAccent,
+            background = palette.background,
+            onBackground = palette.textPrimary,
+            surface = palette.surface,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.surfaceElevated,
+            onSurfaceVariant = palette.textSecondary,
+            error = palette.danger,
+            onError = palette.background,
+            border = palette.borderSubtle
+        )
+    }
+    val composeColors = remember(palette) {
+        composeDarkColorScheme(
+            primary = palette.accent,
+            onPrimary = palette.onAccent,
+            secondary = palette.focus,
+            onSecondary = palette.onAccent,
+            background = palette.background,
+            onBackground = palette.textPrimary,
+            surface = palette.surface,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.surfaceElevated,
+            onSurfaceVariant = palette.textSecondary,
+            error = palette.danger,
+            onError = palette.background,
+            outline = palette.borderSubtle
+        )
+    }
 
     ComposeMaterialTheme(colorScheme = composeColors) {
         MaterialTheme(
             colorScheme = tvColors,
-            typography = buildTvTypography()
+            typography = TvTypography
         ) {
             CompositionLocalProvider(
                 LocalTvPalette provides palette,

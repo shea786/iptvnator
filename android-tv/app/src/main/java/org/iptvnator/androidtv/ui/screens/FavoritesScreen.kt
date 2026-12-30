@@ -26,14 +26,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -55,10 +58,12 @@ import org.iptvnator.androidtv.ui.components.TvSectionHeader
 import org.iptvnator.androidtv.ui.components.TvStatusMessage
 import org.iptvnator.androidtv.ui.components.kindLabel
 import org.iptvnator.androidtv.ui.components.toCatalogueItem
+import org.iptvnator.androidtv.ui.navigation.TvDestination
 import org.iptvnator.androidtv.ui.state.FavoriteFilter
 import org.iptvnator.androidtv.ui.state.TvAppViewModel
 import org.iptvnator.androidtv.ui.theme.LocalTvPalette
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun FavoritesScreen(
     sourceId: String,
@@ -73,9 +78,14 @@ fun FavoritesScreen(
     val state by viewModel.favoritesState.collectAsState()
     val savedScroll = remember(sourceId) { viewModel.getScrollPosition(TvAppViewModel.KEY_FAVORITES) }
     val listState = rememberLazyListState(savedScroll.index, savedScroll.offset)
-    var lastHandledToken by remember { mutableIntStateOf(0) }
     val allFilterFocus = remember { FocusRequester() }
+    val firstItemFocus = remember { FocusRequester() }
     val restoreItemFocus = remember { FocusRequester() }
+    var focusedKeyState by remember(sourceId, state.filter) {
+        mutableStateOf(viewModel.getLastFocusedKey(TvAppViewModel.KEY_FAVORITES))
+    }
+    var lastFilter by remember { mutableStateOf(state.filter) }
+    var pendingRemoveFocus by remember { mutableStateOf(false) }
 
     val sourceItems = remember(favorites, sourceId) {
         favorites.filter { it.sourceId == sourceId }
@@ -94,6 +104,8 @@ fun FavoritesScreen(
             FavoriteFilter.SERIES -> sourceItems.filter { it.kind == CatalogueKind.SERIES }
         }
     }
+    val rows = remember(filtered) { filtered.chunked(2) }
+    var prevFilteredSize by remember { mutableIntStateOf(filtered.size) }
 
     LaunchedEffect(listState, filtered.isNotEmpty()) {
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
@@ -105,35 +117,74 @@ fun FavoritesScreen(
             }
     }
 
-    val savedFocusKey = viewModel.getLastFocusedKey(TvAppViewModel.KEY_FAVORITES)
-    val restoreIdx = remember(filtered, savedFocusKey) {
-        filtered.indexOfFirst { "${it.kind.apiValue}:${it.itemId}" == savedFocusKey }.takeIf { it >= 0 }
+    LaunchedEffect(state.filter) {
+        if (state.filter != lastFilter) {
+            lastFilter = state.filter
+            listState.scrollToItem(0)
+        }
+    }
+
+    val restoreIdx = remember(filtered, focusedKeyState) {
+        filtered.indexOfFirst { "${it.kind.apiValue}:${it.itemId}" == focusedKeyState }.takeIf { it >= 0 }
             ?: if (filtered.isNotEmpty()) 0 else -1
     }
 
     LaunchedEffect(focusRestoreToken, filtered.size) {
-        if (focusRestoreToken > lastHandledToken) {
+        if (viewModel.hasPendingFocusRestore(TvDestination.FAVORITES)) {
             if (restoreIdx >= 0 && filtered.isNotEmpty()) {
                 val rowIdx = restoreIdx / 2
                 val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == rowIdx }
                 if (!visible) listState.scrollToItem((rowIdx - 1).coerceAtLeast(0))
-                withFrameNanos { }; withFrameNanos { }
+                withFrameNanos { }
+                withFrameNanos { }
                 if (runCatching { restoreItemFocus.requestFocus() }.isFailure) {
                     runCatching { allFilterFocus.requestFocus() }
                 }
             } else {
-                withFrameNanos { }; withFrameNanos { }
+                withFrameNanos { }
+                withFrameNanos { }
                 runCatching { allFilterFocus.requestFocus() }
             }
-            lastHandledToken = focusRestoreToken
+            viewModel.consumeFocusRestore(TvDestination.FAVORITES)
         }
+    }
+
+    LaunchedEffect(filtered.size) {
+        if (filtered.size < prevFilteredSize && pendingRemoveFocus) {
+            pendingRemoveFocus = false
+            if (filtered.isEmpty()) {
+                withFrameNanos { }
+                withFrameNanos { }
+                runCatching { allFilterFocus.requestFocus() }
+            } else {
+                val rowIdx = restoreIdx / 2
+                val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == rowIdx }
+                if (!visible) listState.scrollToItem((rowIdx - 1).coerceAtLeast(0))
+                withFrameNanos { }
+                withFrameNanos { }
+                if (runCatching { restoreItemFocus.requestFocus() }.isFailure) {
+                    runCatching { allFilterFocus.requestFocus() }
+                }
+            }
+        }
+        prevFilteredSize = filtered.size
     }
 
     fun selectFilter(filter: FavoriteFilter) {
         if (state.filter == filter) return
         viewModel.clearScrollPosition(TvAppViewModel.KEY_FAVORITES)
         viewModel.clearLastFocusedKey(TvAppViewModel.KEY_FAVORITES)
+        focusedKeyState = null
         viewModel.updateFavorites { it.copy(filter = filter) }
+    }
+
+    val chipDownModifier = Modifier.focusProperties {
+        down = when {
+            filtered.isEmpty() -> FocusRequester.Default
+            restoreIdx >= 0 && listState.layoutInfo.visibleItemsInfo.any { it.index == restoreIdx / 2 } -> restoreItemFocus
+            listState.layoutInfo.visibleItemsInfo.any { it.index == 0 } -> firstItemFocus
+            else -> FocusRequester.Default
+        }
     }
 
     Column(
@@ -143,13 +194,29 @@ fun FavoritesScreen(
         TvSectionHeader(title = "Favorites", count = sourceItems.size)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TvChip(
-                "All (${sourceItems.size})", state.filter == FavoriteFilter.ALL,
+                "All (${sourceItems.size})",
+                state.filter == FavoriteFilter.ALL,
                 onClick = { selectFilter(FavoriteFilter.ALL) },
-                modifier = Modifier.focusRequester(allFilterFocus)
+                modifier = chipDownModifier.focusRequester(allFilterFocus)
             )
-            TvChip("Live ($liveCount)", state.filter == FavoriteFilter.LIVE, onClick = { selectFilter(FavoriteFilter.LIVE) })
-            TvChip("Movies ($movieCount)", state.filter == FavoriteFilter.MOVIES, onClick = { selectFilter(FavoriteFilter.MOVIES) })
-            TvChip("Series ($seriesCount)", state.filter == FavoriteFilter.SERIES, onClick = { selectFilter(FavoriteFilter.SERIES) })
+            TvChip(
+                "Live ($liveCount)",
+                state.filter == FavoriteFilter.LIVE,
+                onClick = { selectFilter(FavoriteFilter.LIVE) },
+                modifier = chipDownModifier
+            )
+            TvChip(
+                "Movies ($movieCount)",
+                state.filter == FavoriteFilter.MOVIES,
+                onClick = { selectFilter(FavoriteFilter.MOVIES) },
+                modifier = chipDownModifier
+            )
+            TvChip(
+                "Series ($seriesCount)",
+                state.filter == FavoriteFilter.SERIES,
+                onClick = { selectFilter(FavoriteFilter.SERIES) },
+                modifier = chipDownModifier
+            )
         }
 
         if (filtered.isEmpty()) {
@@ -163,10 +230,10 @@ fun FavoritesScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
+                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                itemsIndexed(items = filtered.chunked(2), key = { rowIdx, _ -> "fav_row_$rowIdx" }) { rowIdx, row ->
+                itemsIndexed(items = rows, key = { rowIdx, _ -> "fav_row_$rowIdx" }) { rowIdx, row ->
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         row.forEachIndexed { colIdx, fav ->
                             val itemIdx = rowIdx * 2 + colIdx
@@ -174,11 +241,17 @@ fun FavoritesScreen(
                             val key = "${item.kind.apiValue}:${item.id}"
                             FavoriteTile(
                                 item = item,
-                                cardModifier = if (itemIdx == restoreIdx) Modifier.focusRequester(restoreItemFocus) else Modifier,
+                                cardModifier = Modifier
+                                    .then(if (itemIdx == 0) Modifier.focusRequester(firstItemFocus) else Modifier)
+                                    .then(if (itemIdx == restoreIdx) Modifier.focusRequester(restoreItemFocus) else Modifier),
                                 onCardFocusChanged = { focused ->
-                                    if (focused) viewModel.saveLastFocusedKey(TvAppViewModel.KEY_FAVORITES, key)
+                                    if (focused) {
+                                        focusedKeyState = key
+                                        viewModel.saveLastFocusedKey(TvAppViewModel.KEY_FAVORITES, key)
+                                    }
                                 },
                                 onOpen = {
+                                    focusedKeyState = key
                                     viewModel.saveLastFocusedKey(TvAppViewModel.KEY_FAVORITES, key)
                                     if (item.kind == CatalogueKind.LIVE) {
                                         val idx = liveChannelList.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
@@ -187,7 +260,18 @@ fun FavoritesScreen(
                                         onOpenDetail(item)
                                     }
                                 },
-                                onRemove = { onRemoveFavorite(item) },
+                                onRemove = {
+                                    val nextItem = filtered.getOrNull(itemIdx + 1) ?: filtered.getOrNull(itemIdx - 1)
+                                    val nextKey = nextItem?.let { "${it.kind.apiValue}:${it.itemId}" }
+                                    focusedKeyState = nextKey
+                                    if (nextKey != null) {
+                                        viewModel.saveLastFocusedKey(TvAppViewModel.KEY_FAVORITES, nextKey)
+                                    } else {
+                                        viewModel.clearLastFocusedKey(TvAppViewModel.KEY_FAVORITES)
+                                    }
+                                    pendingRemoveFocus = true
+                                    onRemoveFavorite(item)
+                                },
                                 modifier = Modifier.weight(1f)
                             )
                         }

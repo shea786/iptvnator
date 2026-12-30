@@ -34,7 +34,44 @@ class TvAppViewModel : ViewModel() {
 
     private val scrollPositions = mutableMapOf<String, ScrollPosition>()
     private val lastFocusedKeys = mutableMapOf<String, String>()
+    private val consumedFocusTokens = mutableMapOf<TvDestination, Int>()
+    private var consumedDetailFocusToken: Int = 0
+    var homeInitialFocused: Boolean = false
+        private set
+    var attemptedAutoConnect: Boolean = false
+        private set
+    var lastSyncedKey: String = ""
+        private set
+    var contextGeneration: Int = 0
+        private set
+    private var lastInstanceId: String = ""
     private var lastActiveSourceId: String = ""
+
+    fun markHomeInitialFocused() {
+        homeInitialFocused = true
+    }
+
+    fun hasPendingFocusRestore(destination: TvDestination): Boolean =
+        (_navState.value.focusRestoreTokens[destination] ?: 0) > (consumedFocusTokens[destination] ?: 0)
+
+    fun consumeFocusRestore(destination: TvDestination) {
+        consumedFocusTokens[destination] = _navState.value.focusRestoreTokens[destination] ?: 0
+    }
+
+    fun hasPendingDetailFocusRestore(): Boolean =
+        _navState.value.detailFocusRestoreToken > consumedDetailFocusToken
+
+    fun consumeDetailFocusRestore() {
+        consumedDetailFocusToken = _navState.value.detailFocusRestoreToken
+    }
+
+    fun markAutoConnectAttempted() {
+        attemptedAutoConnect = true
+    }
+
+    fun setLastSyncedKey(key: String) {
+        lastSyncedKey = key
+    }
 
     fun getScrollPosition(key: String): ScrollPosition = scrollPositions[key] ?: ScrollPosition()
 
@@ -69,6 +106,12 @@ class TvAppViewModel : ViewModel() {
                 focusRestoreTokens = nextTokens
             )
         }
+        if (!focusContent) {
+            consumedFocusTokens[destination] = _navState.value.focusRestoreTokens[destination] ?: 0
+            if (destination == TvDestination.HOME) {
+                homeInitialFocused = true
+            }
+        }
     }
 
     fun openDetail(sourceId: String, item: CatalogueItem) {
@@ -82,6 +125,7 @@ class TvAppViewModel : ViewModel() {
             scrollPositions.remove(detailKey)
             lastFocusedKeys.remove(detailKey)
         }
+        consumedDetailFocusToken = _navState.value.detailFocusRestoreToken
         _navState.update { current ->
             current.copy(
                 detailSession = DetailSession(sourceId = sourceId, item = item)
@@ -101,6 +145,21 @@ class TvAppViewModel : ViewModel() {
     fun updateDetail(transform: (DetailSession) -> DetailSession) {
         _navState.update { current ->
             val detail = current.detailSession ?: return@update current
+            current.copy(detailSession = transform(detail))
+        }
+    }
+
+    fun updateDetailFor(
+        sourceId: String,
+        kind: CatalogueKind,
+        itemId: String,
+        transform: (DetailSession) -> DetailSession
+    ) {
+        _navState.update { current ->
+            val detail = current.detailSession ?: return@update current
+            if (detail.sourceId != sourceId || detail.item.kind != kind || detail.item.id != itemId) {
+                return@update current
+            }
             current.copy(detailSession = transform(detail))
         }
     }
@@ -180,19 +239,40 @@ class TvAppViewModel : ViewModel() {
         _favoritesState.update(transform)
     }
 
-    fun onSourceChanged(newSourceId: String) {
-        if (newSourceId.isBlank()) return
-        val previous = lastActiveSourceId
-        lastActiveSourceId = newSourceId
-        if (previous.isBlank() || previous == newSourceId) return
+    fun onInstanceOrSourceChanged(newInstanceId: String, newSourceId: String) {
+        val instanceChanged = newInstanceId.isNotBlank() && lastInstanceId.isNotBlank() && lastInstanceId != newInstanceId
+        val sourceChanged = newSourceId.isNotBlank() && lastActiveSourceId.isNotBlank() && lastActiveSourceId != newSourceId
+        if (newInstanceId.isNotBlank()) lastInstanceId = newInstanceId
+        if (newSourceId.isNotBlank()) lastActiveSourceId = newSourceId
+        if (!instanceChanged && !sourceChanged) return
+        contextGeneration += 1
+        val targetSyncKey = if (newInstanceId.isNotBlank() && newSourceId.isNotBlank()) {
+            "$newInstanceId:$newSourceId"
+        } else {
+            ""
+        }
+        if (lastSyncedKey != targetSyncKey) {
+            lastSyncedKey = ""
+        }
         resetSourceScopedState()
         _navState.update { current ->
             current.copy(detailSession = null, activePlayback = null)
         }
     }
 
+    fun onSourceChanged(newSourceId: String) {
+        onInstanceOrSourceChanged(lastInstanceId, newSourceId)
+    }
+
     fun onDisconnected() {
+        contextGeneration += 1
+        lastInstanceId = ""
         lastActiveSourceId = ""
+        lastSyncedKey = ""
+        attemptedAutoConnect = false
+        consumedFocusTokens.clear()
+        consumedDetailFocusToken = 0
+        homeInitialFocused = false
         resetSourceScopedState()
         _favoritesState.value = FavoritesTabState()
         _navState.value = TvNavState(destination = TvDestination.HOME)

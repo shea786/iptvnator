@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -99,9 +100,9 @@ internal fun OsdActionButton(
         )
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Icon(
                 icon,
@@ -185,10 +186,10 @@ internal fun LiveChannelDrawer(
     LaunchedEffect(channels.size, currentIndex) {
         if (channels.isNotEmpty()) {
             listState.scrollToItem(targetIndex)
-            withFrameNanos { }
-            withFrameNanos { }
-            runCatching { focusRequester.requestFocus() }
         }
+        withFrameNanos { }
+        withFrameNanos { }
+        runCatching { focusRequester.requestFocus() }
     }
 
     Box(modifier = modifier.fillMaxSize().background(Color(0x66000000))) {
@@ -210,49 +211,68 @@ internal fun LiveChannelDrawer(
                     Icon(Icons.Rounded.LiveTv, null, tint = PlayerPalette.Accent, modifier = Modifier.size(20.dp))
                     Text("Channels (${channels.size})", color = PlayerPalette.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
-                OsdActionButton("Close", Icons.Rounded.Close, onDismiss)
+                OsdActionButton(
+                    label = "Close",
+                    icon = Icons.Rounded.Close,
+                    onClick = onDismiss,
+                    modifier = if (channels.isEmpty()) Modifier.focusRequester(focusRequester) else Modifier
+                )
             }
             Spacer(modifier = Modifier.height(14.dp))
-            LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
-                itemsIndexed(channels, key = { idx, item -> "${item.id}:$idx" }) { index, item ->
-                    val isCurrent = index == currentIndex
-                    val shape = RoundedCornerShape(10.dp)
-                    Surface(
-                        onClick = { onSelect(item, index) },
-                        modifier = Modifier.fillMaxWidth().then(if (index == targetIndex) Modifier.focusRequester(focusRequester) else Modifier),
-                        shape = ClickableSurfaceDefaults.shape(shape = shape),
-                        colors = ClickableSurfaceDefaults.colors(
-                            containerColor = if (isCurrent) PlayerPalette.ButtonActive else Color(0x881E293B),
-                            contentColor = PlayerPalette.TextPrimary,
-                            focusedContainerColor = PlayerPalette.ButtonFocused,
-                            focusedContentColor = Color.White
-                        ),
-                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
-                        border = ClickableSurfaceDefaults.border(
-                            focusedBorder = Border(BorderStroke(2.dp, PlayerPalette.FocusRing), shape = shape)
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            if (channels.isEmpty()) {
+                Text(
+                    text = "No channels available.",
+                    color = PlayerPalette.TextSecondary,
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+            } else {
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    itemsIndexed(channels, key = { idx, item -> "${item.id}:$idx" }) { index, item ->
+                        val isCurrent = index == currentIndex
+                        val shape = RoundedCornerShape(10.dp)
+                        Surface(
+                            onClick = { onSelect(item, index) },
+                            modifier = Modifier.fillMaxWidth().then(if (index == targetIndex) Modifier.focusRequester(focusRequester) else Modifier),
+                            shape = ClickableSurfaceDefaults.shape(shape = shape),
+                            colors = ClickableSurfaceDefaults.colors(
+                                containerColor = if (isCurrent) PlayerPalette.ButtonActive else Color(0x881E293B),
+                                contentColor = PlayerPalette.TextPrimary,
+                                focusedContainerColor = PlayerPalette.ButtonFocused,
+                                focusedContentColor = Color.White
+                            ),
+                            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+                            border = ClickableSurfaceDefaults.border(
+                                focusedBorder = Border(BorderStroke(2.dp, PlayerPalette.FocusRing), shape = shape)
+                            )
                         ) {
-                            Text(
-                                text = (index + 1).toString().padStart(3, '0'),
-                                color = if (isCurrent) PlayerPalette.Accent else PlayerPalette.TextSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = item.name,
-                                color = PlayerPalette.TextPrimary,
-                                fontSize = 15.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (isCurrent) {
-                                Icon(Icons.Rounded.PlayArrow, "Now playing", tint = Color.White, modifier = Modifier.size(18.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = (index + 1).toString().padStart(3, '0'),
+                                    color = if (isCurrent) PlayerPalette.Accent else PlayerPalette.TextSecondary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = item.name,
+                                    color = PlayerPalette.TextPrimary,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (isCurrent) {
+                                    Icon(Icons.Rounded.PlayArrow, "Now playing", tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }

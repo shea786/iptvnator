@@ -1,11 +1,13 @@
 package org.iptvnator.androidtv.player
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
+import androidx.core.net.toUri
+import java.util.Locale
 
 data class VlcIntentSpec(
     val action: String,
@@ -24,20 +26,31 @@ object ExternalVlcLauncher {
     const val EXTRA_TITLE: String = "title"
     const val EXTRA_FROM_START: String = "from_start"
     const val EXTRA_POSITION: String = "position"
+    val ALLOWED_STREAM_SCHEMES: Set<String> = setOf("http", "https", "rtsp", "rtmp", "rtp", "udp")
+
+    fun isAllowedStreamScheme(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.code < 0x20 || it.code == 0x7F }) return false
+        if (!trimmed.contains("://")) return false
+        val scheme = trimmed.substringBefore("://")
+        val rest = trimmed.substringAfter("://")
+        return rest.isNotBlank() && scheme.lowercase(Locale.US) in ALLOWED_STREAM_SCHEMES
+    }
 
     fun buildVlcIntentSpec(
         url: String,
         title: String,
-        positionMs: Long = 0L
+        positionMs: Long = 0L,
+        addNewTaskFlag: Boolean = true
     ): VlcIntentSpec = VlcIntentSpec(
         action = Intent.ACTION_VIEW,
-        url = url,
+        url = url.trim(),
         mimeType = VIDEO_MIME_TYPE,
         packageName = VLC_PACKAGE,
         title = title,
-        fromStart = false,
+        fromStart = positionMs <= 0L,
         positionMs = positionMs.takeIf { it > 0L },
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        flags = if (addNewTaskFlag) Intent.FLAG_ACTIVITY_NEW_TASK else 0
     )
 
     fun isVlcInstalled(context: Context): Boolean {
@@ -60,29 +73,21 @@ object ExternalVlcLauncher {
     fun buildVlcIntent(
         url: String,
         title: String,
-        positionMs: Long = 0L
+        positionMs: Long = 0L,
+        addNewTaskFlag: Boolean = true
     ): Intent {
-        val spec = buildVlcIntentSpec(url, title, positionMs)
+        val spec = buildVlcIntentSpec(url, title, positionMs, addNewTaskFlag)
         return Intent(spec.action).apply {
-            setDataAndType(Uri.parse(spec.url), spec.mimeType)
+            setDataAndType(spec.url.toUri(), spec.mimeType)
             setPackage(spec.packageName)
             putExtra(EXTRA_TITLE, spec.title)
             putExtra(EXTRA_FROM_START, spec.fromStart)
             if (spec.positionMs != null) {
                 putExtra(EXTRA_POSITION, spec.positionMs)
             }
-            addFlags(spec.flags)
-        }
-    }
-
-    fun buildChooserIntent(url: String, title: String): Intent {
-        val target = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(Uri.parse(url), VIDEO_MIME_TYPE)
-            putExtra(EXTRA_TITLE, title)
-        }
-        val chooserTitle = title.ifBlank { "Open stream with" }
-        return Intent.createChooser(target, chooserTitle).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (spec.flags != 0) {
+                addFlags(spec.flags)
+            }
         }
     }
 
@@ -92,9 +97,11 @@ object ExternalVlcLauncher {
         title: String,
         positionMs: Long = 0L
     ): Boolean {
-        if (url.isBlank() || !isVlcInstalled(context)) return false
+        val trimmedUrl = url.trim()
+        if (!isAllowedStreamScheme(trimmedUrl) || !isVlcInstalled(context)) return false
+        val addNewTaskFlag = context !is Activity
         return try {
-            context.startActivity(buildVlcIntent(url, title, positionMs))
+            context.startActivity(buildVlcIntent(trimmedUrl, title, positionMs, addNewTaskFlag))
             true
         } catch (_: ActivityNotFoundException) {
             false

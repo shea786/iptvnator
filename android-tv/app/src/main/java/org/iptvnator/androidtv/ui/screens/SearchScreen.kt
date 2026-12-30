@@ -24,9 +24,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -47,6 +47,7 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import org.iptvnator.androidtv.core.model.CatalogueItem
 import org.iptvnator.androidtv.core.model.CatalogueKind
 import org.iptvnator.androidtv.core.model.CatalogueSort
@@ -61,6 +62,7 @@ import org.iptvnator.androidtv.ui.components.TvSectionHeader
 import org.iptvnator.androidtv.ui.components.TvStatusMessage
 import org.iptvnator.androidtv.ui.components.TvTextInputDialog
 import org.iptvnator.androidtv.ui.components.redactErrorMessage
+import org.iptvnator.androidtv.ui.navigation.TvDestination
 import org.iptvnator.androidtv.ui.state.SearchScope
 import org.iptvnator.androidtv.ui.state.TvAppViewModel
 import org.iptvnator.androidtv.ui.theme.LocalTvPalette
@@ -68,6 +70,7 @@ import org.iptvnator.androidtv.ui.theme.LocalTvPalette
 @Composable
 fun SearchScreen(
     sourceId: String,
+    connectedInstanceId: String,
     repository: LibraryRepository,
     favorites: List<FavoriteItem>,
     viewModel: TvAppViewModel,
@@ -77,17 +80,20 @@ fun SearchScreen(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTvPalette.current
+    val coroutineScope = rememberCoroutineScope()
     val state by viewModel.searchState.collectAsState()
     val savedScroll = remember(sourceId) { viewModel.getScrollPosition(TvAppViewModel.KEY_SEARCH) }
     val listState = rememberLazyListState(savedScroll.index, savedScroll.offset)
     var showInputDialog by remember { mutableStateOf(false) }
-    var lastHandledToken by remember { mutableIntStateOf(0) }
     val searchInputFocus = remember { FocusRequester() }
     val restoreResultFocus = remember { FocusRequester() }
 
     val favoriteKeys = remember(favorites, sourceId) {
         favorites.filter { it.sourceId == sourceId }.map { it.compositeKey }.toSet()
     }
+    val liveRows = remember(state.liveResults) { state.liveResults.chunked(3) }
+    val movieRows = remember(state.movieResults) { state.movieResults.chunked(5) }
+    val seriesRows = remember(state.seriesResults) { state.seriesResults.chunked(5) }
     val hasAnyResults = state.liveResults.isNotEmpty() || state.movieResults.isNotEmpty() || state.seriesResults.isNotEmpty()
 
     LaunchedEffect(listState, hasAnyResults) {
@@ -100,57 +106,110 @@ fun SearchScreen(
             }
     }
 
-    LaunchedEffect(sourceId, state.submittedQuery, state.scopeFilter, state.searchTrigger) {
-        val q = state.submittedQuery.trim()
-        if (sourceId.isBlank() || q.isEmpty()) {
-            viewModel.updateSearch {
-                it.copy(
-                    hasSearched = false, isSearching = false, errorMessage = null,
-                    liveResults = emptyList(), movieResults = emptyList(), seriesResults = emptyList()
+    LaunchedEffect(connectedInstanceId, sourceId, state.submittedQuery, state.scopeFilter, state.searchTrigger) {
+        val reqGen = viewModel.contextGeneration
+        val reqSourceId = sourceId
+        val reqQuery = state.submittedQuery.trim()
+        val reqScope = state.scopeFilter
+        val reqTrigger = state.searchTrigger
+        if (reqQuery.isEmpty()) {
+            viewModel.updateSearch { prev ->
+                if (viewModel.contextGeneration != reqGen) prev
+                else prev.copy(
+                    hasSearched = false,
+                    isSearching = false,
+                    errorMessage = null,
+                    liveResults = emptyList(),
+                    movieResults = emptyList(),
+                    seriesResults = emptyList()
                 )
             }
             return@LaunchedEffect
         }
-        if (state.isLoadedFor(sourceId)) return@LaunchedEffect
-        viewModel.updateSearch { it.copy(isSearching = true, errorMessage = null) }
-        coroutineScope {
-            val liveDef = if (state.scopeFilter == SearchScope.ALL || state.scopeFilter == SearchScope.LIVE) {
-                async { repository.loadCatalogPage(sourceId, CatalogueKind.LIVE, CatalogueSort.TITLE, 0, 24, query = q) }
-            } else null
-            val movDef = if (state.scopeFilter == SearchScope.ALL || state.scopeFilter == SearchScope.MOVIES) {
-                async { repository.loadCatalogPage(sourceId, CatalogueKind.MOVIE, CatalogueSort.TITLE, 0, 24, query = q) }
-            } else null
-            val serDef = if (state.scopeFilter == SearchScope.ALL || state.scopeFilter == SearchScope.SERIES) {
-                async { repository.loadCatalogPage(sourceId, CatalogueKind.SERIES, CatalogueSort.TITLE, 0, 24, query = q) }
-            } else null
-
-            val liveRes = liveDef?.await()
-            val movRes = movDef?.await()
-            val serRes = serDef?.await()
-
-            val live = liveRes?.getOrNull()?.items.orEmpty()
-            val movies = movRes?.getOrNull()?.items.orEmpty()
-            val series = serRes?.getOrNull()?.items.orEmpty()
-            val firstErr = liveRes?.exceptionOrNull() ?: movRes?.exceptionOrNull() ?: serRes?.exceptionOrNull()
-            val errMsg = if (live.isEmpty() && movies.isEmpty() && series.isEmpty() && firstErr != null) {
-                redactErrorMessage(firstErr.message)
-            } else null
-
-            viewModel.updateSearch { prev ->
-                prev.copy(
-                    loadedSourceId = sourceId,
-                    loadedQuery = q,
-                    loadedScope = prev.scopeFilter,
-                    loadedTrigger = prev.searchTrigger,
-                    hasSearched = true,
-                    isSearching = false,
-                    errorMessage = errMsg,
-                    liveResults = live,
-                    movieResults = movies,
-                    seriesResults = series
-                )
+        if (connectedInstanceId.isBlank() || reqSourceId.isBlank()) {
+            viewModel.updateSearch { it.copy(isSearching = false) }
+            return@LaunchedEffect
+        }
+        if (viewModel.searchState.value.isLoadedFor(reqSourceId)) return@LaunchedEffect
+        viewModel.updateSearch { prev ->
+            if (viewModel.contextGeneration != reqGen ||
+                prev.submittedQuery.trim() != reqQuery ||
+                prev.scopeFilter != reqScope ||
+                prev.searchTrigger != reqTrigger
+            ) {
+                prev
+            } else {
+                prev.copy(isSearching = true, errorMessage = null)
             }
-            listState.scrollToItem(0)
+        }
+        try {
+            coroutineScope {
+                val liveDef = if (reqScope == SearchScope.ALL || reqScope == SearchScope.LIVE) {
+                    async { repository.loadCatalogPage(reqSourceId, CatalogueKind.LIVE, CatalogueSort.TITLE, 0, 24, query = reqQuery) }
+                } else null
+                val movDef = if (reqScope == SearchScope.ALL || reqScope == SearchScope.MOVIES) {
+                    async { repository.loadCatalogPage(reqSourceId, CatalogueKind.MOVIE, CatalogueSort.TITLE, 0, 24, query = reqQuery) }
+                } else null
+                val serDef = if (reqScope == SearchScope.ALL || reqScope == SearchScope.SERIES) {
+                    async { repository.loadCatalogPage(reqSourceId, CatalogueKind.SERIES, CatalogueSort.TITLE, 0, 24, query = reqQuery) }
+                } else null
+
+                val liveRes = liveDef?.await()
+                val movRes = movDef?.await()
+                val serRes = serDef?.await()
+
+                val live = liveRes?.getOrNull()?.items.orEmpty()
+                val movies = movRes?.getOrNull()?.items.orEmpty()
+                val series = serRes?.getOrNull()?.items.orEmpty()
+                val firstErr = liveRes?.exceptionOrNull() ?: movRes?.exceptionOrNull() ?: serRes?.exceptionOrNull()
+                val errMsg = if (live.isEmpty() && movies.isEmpty() && series.isEmpty() && firstErr != null) {
+                    redactErrorMessage(firstErr.message)
+                } else null
+
+                var applied = false
+                viewModel.updateSearch { prev ->
+                    if (viewModel.contextGeneration != reqGen ||
+                        prev.submittedQuery.trim() != reqQuery ||
+                        prev.scopeFilter != reqScope ||
+                        prev.searchTrigger != reqTrigger
+                    ) {
+                        applied = false
+                        prev
+                    } else {
+                        applied = true
+                        prev.copy(
+                            loadedSourceId = reqSourceId,
+                            loadedQuery = reqQuery,
+                            loadedScope = reqScope,
+                            loadedTrigger = reqTrigger,
+                            hasSearched = true,
+                            isSearching = false,
+                            errorMessage = errMsg,
+                            liveResults = live,
+                            movieResults = movies,
+                            seriesResults = series
+                        )
+                    }
+                }
+                if (applied) {
+                    withFrameNanos { }
+                    withFrameNanos { }
+                    listState.scrollToItem(0)
+                }
+            }
+        } finally {
+            viewModel.updateSearch { prev ->
+                if (viewModel.contextGeneration == reqGen &&
+                    prev.submittedQuery.trim() == reqQuery &&
+                    prev.scopeFilter == reqScope &&
+                    prev.searchTrigger == reqTrigger &&
+                    prev.isSearching
+                ) {
+                    prev.copy(isSearching = false)
+                } else {
+                    prev
+                }
+            }
         }
     }
 
@@ -161,19 +220,21 @@ fun SearchScreen(
     }
 
     LaunchedEffect(focusRestoreToken, state.isSearching) {
-        if (focusRestoreToken > lastHandledToken && !state.isSearching) {
+        if (viewModel.hasPendingFocusRestore(TvDestination.SEARCH) && !state.isSearching) {
             if (restoreRowIndex >= 0 && hasAnyResults) {
                 val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == restoreRowIndex }
                 if (!visible) listState.scrollToItem((restoreRowIndex - 1).coerceAtLeast(0))
-                withFrameNanos { }; withFrameNanos { }
+                withFrameNanos { }
+                withFrameNanos { }
                 if (runCatching { restoreResultFocus.requestFocus() }.isFailure) {
                     runCatching { searchInputFocus.requestFocus() }
                 }
             } else {
-                withFrameNanos { }; withFrameNanos { }
+                withFrameNanos { }
+                withFrameNanos { }
                 runCatching { searchInputFocus.requestFocus() }
             }
-            lastHandledToken = focusRestoreToken
+            viewModel.consumeFocusRestore(TvDestination.SEARCH)
         }
     }
 
@@ -229,23 +290,28 @@ fun SearchScreen(
                     label = "Clear",
                     icon = Icons.Rounded.Close,
                     onClick = {
+                        runCatching { searchInputFocus.requestFocus() }
                         viewModel.clearScrollPosition(TvAppViewModel.KEY_SEARCH)
                         viewModel.clearLastFocusedKey(TvAppViewModel.KEY_SEARCH)
                         viewModel.updateSearch { it.copy(query = "", submittedQuery = "") }
+                        coroutineScope.launch {
+                            withFrameNanos { }
+                            runCatching { searchInputFocus.requestFocus() }
+                        }
                     }
                 )
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SearchScope.entries.forEach { scope ->
+            SearchScope.entries.forEach { filterScope ->
                 TvChip(
-                    label = scope.label,
-                    selected = state.scopeFilter == scope,
+                    label = filterScope.label,
+                    selected = state.scopeFilter == filterScope,
                     onClick = {
-                        if (state.scopeFilter != scope) {
+                        if (state.scopeFilter != filterScope) {
                             viewModel.clearScrollPosition(TvAppViewModel.KEY_SEARCH)
                             viewModel.clearLastFocusedKey(TvAppViewModel.KEY_SEARCH)
-                            viewModel.updateSearch { it.copy(scopeFilter = scope) }
+                            viewModel.updateSearch { it.copy(scopeFilter = filterScope) }
                         }
                     }
                 )
@@ -261,7 +327,9 @@ fun SearchScreen(
             }
             state.errorMessage != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 TvStatusMessage(
-                    "Search failed", state.errorMessage.orEmpty(), retryLabel = "Retry",
+                    "Search failed",
+                    state.errorMessage.orEmpty(),
+                    retryLabel = "Retry",
                     onRetry = { viewModel.updateSearch { it.copy(searchTrigger = it.searchTrigger + 1) } }
                 )
             }
@@ -271,12 +339,12 @@ fun SearchScreen(
             else -> LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
+                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                if (state.liveResults.isNotEmpty()) {
+                if (liveRows.isNotEmpty()) {
                     item(key = "hdr_live") { TvSectionHeader("Live Channels", count = state.liveResults.size) }
-                    itemsIndexed(state.liveResults.chunked(3), key = { rIdx, _ -> "live_row_$rIdx" }) { rIdx, row ->
+                    itemsIndexed(liveRows, key = { rIdx, _ -> "live_row_$rIdx" }) { rIdx, row ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             row.forEachIndexed { cIdx, ch ->
                                 val idx = rIdx * 3 + cIdx
@@ -301,18 +369,24 @@ fun SearchScreen(
                         }
                     }
                 }
-                if (state.movieResults.isNotEmpty()) {
+                if (movieRows.isNotEmpty()) {
                     item(key = "hdr_mov") { TvSectionHeader("Movies", count = state.movieResults.size) }
-                    itemsIndexed(state.movieResults.chunked(5), key = { rIdx, _ -> "mov_row_$rIdx" }) { _, row ->
-                        PosterGridRow(row, CatalogueKind.MOVIE, sourceId, favoriteKeys, savedFocusKey, restoreResultFocus,
-                            onFocusKey = { viewModel.saveLastFocusedKey(TvAppViewModel.KEY_SEARCH, it) }, onOpenDetail = onOpenDetail)
+                    itemsIndexed(movieRows, key = { rIdx, _ -> "mov_row_$rIdx" }) { _, row ->
+                        PosterGridRow(
+                            row, CatalogueKind.MOVIE, sourceId, favoriteKeys, savedFocusKey, restoreResultFocus,
+                            onFocusKey = { viewModel.saveLastFocusedKey(TvAppViewModel.KEY_SEARCH, it) },
+                            onOpenDetail = onOpenDetail
+                        )
                     }
                 }
-                if (state.seriesResults.isNotEmpty()) {
+                if (seriesRows.isNotEmpty()) {
                     item(key = "hdr_ser") { TvSectionHeader("Series", count = state.seriesResults.size) }
-                    itemsIndexed(state.seriesResults.chunked(5), key = { rIdx, _ -> "ser_row_$rIdx" }) { _, row ->
-                        PosterGridRow(row, CatalogueKind.SERIES, sourceId, favoriteKeys, savedFocusKey, restoreResultFocus,
-                            onFocusKey = { viewModel.saveLastFocusedKey(TvAppViewModel.KEY_SEARCH, it) }, onOpenDetail = onOpenDetail)
+                    itemsIndexed(seriesRows, key = { rIdx, _ -> "ser_row_$rIdx" }) { _, row ->
+                        PosterGridRow(
+                            row, CatalogueKind.SERIES, sourceId, favoriteKeys, savedFocusKey, restoreResultFocus,
+                            onFocusKey = { viewModel.saveLastFocusedKey(TvAppViewModel.KEY_SEARCH, it) },
+                            onOpenDetail = onOpenDetail
+                        )
                     }
                 }
             }
@@ -321,7 +395,10 @@ fun SearchScreen(
 
     if (showInputDialog) {
         TvTextInputDialog(
-            title = "Search Catalog", initialValue = state.query, placeholder = "Channel, movie, or series name", confirmLabel = "Search",
+            title = "Search Catalog",
+            initialValue = state.query,
+            placeholder = "Channel, movie, or series name",
+            confirmLabel = "Search",
             onConfirm = {
                 viewModel.clearScrollPosition(TvAppViewModel.KEY_SEARCH)
                 viewModel.clearLastFocusedKey(TvAppViewModel.KEY_SEARCH)
@@ -333,7 +410,7 @@ fun SearchScreen(
     }
 }
 
-private fun findSearchRowIndex(
+internal fun findSearchRowIndex(
     liveResults: List<CatalogueItem>,
     movieResults: List<CatalogueItem>,
     seriesResults: List<CatalogueItem>,
@@ -375,7 +452,10 @@ private fun PosterGridRow(
         row.forEach { item ->
             val key = "${kind.apiValue}:${item.id}"
             PosterCard(
-                title = item.name, imageUrl = item.imageUrl, kind = kind, rating = item.rating,
+                title = item.name,
+                imageUrl = item.imageUrl,
+                kind = kind,
+                rating = item.rating,
                 isFavorite = "$sourceId:${kind.apiValue}:${item.id}" in favoriteKeys,
                 cardWidth = Dp.Unspecified,
                 modifier = Modifier.weight(1f).then(if (savedFocusKey == key) Modifier.focusRequester(restoreFocus) else Modifier),

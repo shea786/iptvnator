@@ -6,15 +6,19 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -58,7 +62,7 @@ fun TrackSelectionDialog(
     val listState = rememberLazyListState()
     val selectedIdx = tracks.indexOfFirst { it.selected }.takeIf { it >= 0 } ?: 0
 
-    LaunchedEffect(tracks) {
+    LaunchedEffect(tracks.isEmpty()) {
         if (tracks.isNotEmpty()) {
             listState.scrollToItem(selectedIdx)
         }
@@ -76,7 +80,7 @@ fun TrackSelectionDialog(
         Column(
             modifier = Modifier
                 .width(460.dp)
-                .heightIn(max = 460.dp)
+                .fillMaxHeight(0.8f)
                 .clip(RoundedCornerShape(18.dp))
                 .background(PlayerPalette.SurfaceCard)
                 .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(18.dp))
@@ -104,6 +108,7 @@ fun TrackSelectionDialog(
             } else {
                 LazyColumn(
                     state = listState,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f, fill = false)
                 ) {
@@ -130,14 +135,15 @@ fun TrackSelectionDialog(
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Text(
                                     text = option.label,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 if (option.selected) {
                                     Icon(
@@ -156,6 +162,7 @@ fun TrackSelectionDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlaybackErrorOverlay(
     error: PlaybackErrorInfo,
@@ -168,6 +175,7 @@ fun PlaybackErrorOverlay(
     val retryFocus = remember { FocusRequester() }
     LaunchedEffect(error) {
         withFrameNanos { }
+        withFrameNanos { }
         runCatching { retryFocus.requestFocus() }
     }
 
@@ -179,7 +187,8 @@ fun PlaybackErrorOverlay(
     ) {
         Column(
             modifier = Modifier
-                .width(560.dp)
+                .padding(horizontal = 24.dp)
+                .widthIn(min = 480.dp, max = 680.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(PlayerPalette.SurfaceCard)
                 .border(1.dp, Color(0x55EF4444), RoundedCornerShape(20.dp))
@@ -205,9 +214,9 @@ fun PlaybackErrorOverlay(
             }
             Text(text = error.detail, color = PlayerPalette.TextSecondary, fontSize = 15.sp)
             Spacer(modifier = Modifier.height(6.dp))
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OsdActionButton(
                     label = "Retry",

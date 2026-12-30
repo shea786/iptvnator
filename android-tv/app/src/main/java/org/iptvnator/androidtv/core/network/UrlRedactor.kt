@@ -3,16 +3,16 @@ package org.iptvnator.androidtv.core.network
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 object UrlRedactor {
-    private val userInfoPattern = Regex("(?i)(https?://)([^/\\s@]+)@")
+    private val userInfoPattern = Regex("(?i)(https?://)([^/?#\\s\"'<>]+)@")
     private val bearerPattern = Regex("(?i)(Bearer\\s+)([^\\s\"']+)")
     private val sensitiveQueryPattern = Regex(
-        "(?i)([?&](?:username|password|token|access_token|api_key|key|pass|pwd)=)([^&#\\s\"'<>\\]},;)]+)"
+        "(?i)([?&](?:username|user|password|pass|pwd|token|access_token|api_key|apikey|key|auth|secret|signature|sig|mac)=)([^&#\\s\"'<>\\]},;)]+)"
     )
     private val markedPathPattern = Regex(
-        "(?i)(/(?:live|movie|series)/)([^/\\s?#]+)/([^/\\s?#]+)(?=/|$|\\?|#)"
+        "(?i)(/(?:live|movie|series|timeshift)/)([^/\\s?#]+)/([^/\\s?#]+)(?=/|$|\\?|#|\\s|\"|'|<|>|\\]|\\}|,|;|\\))"
     )
     private val markerlessPathPattern = Regex(
-        "(?i)(https?://[^/\\s?#]+/)([^/\\s?#]+)/([^/\\s?#]+)(/\\d+(?:\\.[A-Za-z0-9]+)?)(?=$|[?#\\s\"'<>\\]},;:])"
+        "(?i)(https?://[^/\\s?#]+/(?!(?:api|timeshift)/)(?:(?!timeshift/)[^/\\s?#]+/)*)([^/\\s?#]+)/([^/\\s?#]+)(/\\d+(?:\\.[A-Za-z0-9]+)?)(?=$|[?#\\s\"'<>\\]},;:).])"
     )
     private val hostPortPattern = Regex("^[^:/?#]+:\\d+(/.*)?$")
     private val ipv6HostPattern = Regex("^\\[[^\\]]+\\](:\\d+)?(/.*)?$")

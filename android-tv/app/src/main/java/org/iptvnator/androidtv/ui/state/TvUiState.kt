@@ -8,7 +8,6 @@ import org.iptvnator.androidtv.core.model.PlaybackTarget
 import org.iptvnator.androidtv.core.model.SeriesDetails
 import org.iptvnator.androidtv.core.model.VodDetails
 import org.iptvnator.androidtv.ui.navigation.TvDestination
-import org.iptvnator.androidtv.ui.screens.HeroBannerData
 
 const val LIVE_ALL_ID = "__all__"
 const val LIVE_FAVORITES_ID = "__favorites__"
@@ -68,7 +67,7 @@ data class HomeTabState(
     val liveItems: List<CatalogueItem> = emptyList(),
     val movieItems: List<CatalogueItem> = emptyList(),
     val seriesItems: List<CatalogueItem> = emptyList(),
-    val heroOverride: HeroBannerData? = null
+    val heroFocusKey: String? = null
 ) {
     fun isLoadedFor(sourceId: String): Boolean =
         hasLoaded && loadedSourceId == sourceId && loadedReloadKey == reloadKey

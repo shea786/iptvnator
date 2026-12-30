@@ -1,5 +1,6 @@
 package org.iptvnator.androidtv.ui.screens
 
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -18,23 +20,25 @@ import androidx.compose.material.icons.rounded.Category
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.iptvnator.androidtv.core.model.CatalogueItem
 import org.iptvnator.androidtv.core.model.CatalogueKind
@@ -49,6 +53,7 @@ import org.iptvnator.androidtv.ui.components.TvLoadingIndicator
 import org.iptvnator.androidtv.ui.components.TvSectionHeader
 import org.iptvnator.androidtv.ui.components.TvStatusMessage
 import org.iptvnator.androidtv.ui.components.redactErrorMessage
+import org.iptvnator.androidtv.ui.navigation.TvDestination
 import org.iptvnator.androidtv.ui.state.TvAppViewModel
 import org.iptvnator.androidtv.ui.theme.LocalTvPalette
 
@@ -57,13 +62,15 @@ private const val CATALOG_PAGE_SIZE = 40
 @Composable
 fun CatalogGridScreen(
     sourceId: String,
+    connectedInstanceId: String,
     kind: CatalogueKind,
     repository: LibraryRepository,
     favorites: List<FavoriteItem>,
     viewModel: TvAppViewModel,
     focusRestoreToken: Int,
     onOpenDetail: (CatalogueItem) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isConnecting: Boolean = false
 ) {
     val stateKey = if (kind == CatalogueKind.MOVIE) {
         TvAppViewModel.KEY_CATALOG_MOVIE
@@ -73,6 +80,7 @@ fun CatalogGridScreen(
     key(stateKey) {
         CatalogGridContent(
             sourceId = sourceId,
+            connectedInstanceId = connectedInstanceId,
             kind = kind,
             stateKey = stateKey,
             repository = repository,
@@ -80,14 +88,17 @@ fun CatalogGridScreen(
             viewModel = viewModel,
             focusRestoreToken = focusRestoreToken,
             onOpenDetail = onOpenDetail,
+            isConnecting = isConnecting,
             modifier = modifier
         )
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun CatalogGridContent(
     sourceId: String,
+    connectedInstanceId: String,
     kind: CatalogueKind,
     stateKey: String,
     repository: LibraryRepository,
@@ -95,14 +106,15 @@ private fun CatalogGridContent(
     viewModel: TvAppViewModel,
     focusRestoreToken: Int,
     onOpenDetail: (CatalogueItem) -> Unit,
+    isConnecting: Boolean,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTvPalette.current
+    val destination = if (kind == CatalogueKind.MOVIE) TvDestination.MOVIES else TvDestination.SERIES
     val state by viewModel.catalogStateFor(kind).collectAsState()
     val savedScroll = remember(sourceId, stateKey) { viewModel.getScrollPosition(stateKey) }
     val gridState = rememberLazyGridState(savedScroll.index, savedScroll.offset)
     var showCategoryPicker by remember { mutableStateOf(false) }
-    var lastHandledToken by remember { mutableIntStateOf(0) }
     val restoreItemFocus = remember { FocusRequester() }
     val categoryButtonFocus = remember { FocusRequester() }
 
@@ -115,88 +127,202 @@ private fun CatalogGridContent(
     }
     val screenTitle = if (kind == CatalogueKind.MOVIE) "Movies" else "Series"
 
-    LaunchedEffect(gridState, state.items.isNotEmpty()) {
+    LaunchedEffect(gridState, state.items.isNotEmpty(), state.isLoading) {
         snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
             .distinctUntilChanged()
             .collect { (idx, off) ->
-                if (state.items.isNotEmpty()) {
+                if (state.items.isNotEmpty() && !state.isLoading) {
                     viewModel.saveScrollPosition(stateKey, idx, off)
                 }
             }
     }
 
-    LaunchedEffect(sourceId, kind, state.sort, state.selectedCategoryId, state.reloadKey) {
-        if (sourceId.isBlank()) {
+    LaunchedEffect(connectedInstanceId, sourceId, kind, state.sort, state.selectedCategoryId, state.reloadKey) {
+        val reqGen = viewModel.contextGeneration
+        val reqSourceId = sourceId
+        val reqCategoryId = state.selectedCategoryId
+        val reqSort = state.sort
+        val reqReloadKey = state.reloadKey
+        if (connectedInstanceId.isBlank() || reqSourceId.isBlank()) {
             viewModel.updateCatalog(kind) { it.copy(isLoading = false) }
             return@LaunchedEffect
         }
-        if (state.isLoadedFor(sourceId)) return@LaunchedEffect
-        viewModel.updateCatalog(kind) { it.copy(isLoading = true, isLoadingMore = false, errorMessage = null) }
-        repository.loadCatalogPage(
-            sourceId = sourceId,
-            kind = kind,
-            sort = state.sort,
-            page = 0,
-            limit = CATALOG_PAGE_SIZE,
-            categoryId = state.selectedCategoryId
-        ).onSuccess { page ->
-            viewModel.updateCatalog(kind) { prev ->
-                prev.copy(
-                    loadedSourceId = sourceId,
-                    loadedCategoryId = prev.selectedCategoryId,
-                    loadedSort = prev.sort,
-                    loadedReloadKey = prev.reloadKey,
-                    hasLoaded = true,
-                    categories = if (prev.categories.isEmpty() || page.categories.isNotEmpty()) page.categories else prev.categories,
-                    items = page.items,
-                    totalCount = page.total.coerceAtLeast(page.items.size),
-                    currentPage = 0,
-                    hasMore = page.hasMore,
-                    isLoading = false,
-                    isLoadingMore = false,
-                    errorMessage = null
-                )
+        if (viewModel.catalogStateFor(kind).value.isLoadedFor(reqSourceId)) return@LaunchedEffect
+        viewModel.updateCatalog(kind) { prev ->
+            if (viewModel.contextGeneration != reqGen ||
+                prev.selectedCategoryId != reqCategoryId ||
+                prev.sort != reqSort ||
+                prev.reloadKey != reqReloadKey
+            ) {
+                prev
+            } else {
+                prev.copy(isLoading = true, isLoadingMore = false, errorMessage = null)
             }
-            gridState.scrollToItem(0)
-        }.onFailure { err ->
-            viewModel.updateCatalog(kind) {
-                it.copy(isLoading = false, isLoadingMore = false, errorMessage = redactErrorMessage(err.message))
+        }
+        try {
+            repository.loadCatalogPage(
+                sourceId = reqSourceId,
+                kind = kind,
+                sort = reqSort,
+                page = 0,
+                limit = CATALOG_PAGE_SIZE,
+                categoryId = reqCategoryId
+            ).onSuccess { page ->
+                var applied = false
+                viewModel.updateCatalog(kind) { prev ->
+                    if (viewModel.contextGeneration != reqGen ||
+                        prev.selectedCategoryId != reqCategoryId ||
+                        prev.sort != reqSort ||
+                        prev.reloadKey != reqReloadKey
+                    ) {
+                        applied = false
+                        prev
+                    } else {
+                        applied = true
+                        prev.copy(
+                            loadedSourceId = reqSourceId,
+                            loadedCategoryId = reqCategoryId,
+                            loadedSort = reqSort,
+                            loadedReloadKey = reqReloadKey,
+                            hasLoaded = true,
+                            categories = if (prev.categories.isEmpty() || page.categories.isNotEmpty()) page.categories else prev.categories,
+                            items = page.items,
+                            totalCount = page.total.coerceAtLeast(page.items.size),
+                            currentPage = 0,
+                            hasMore = page.hasMore,
+                            isLoading = false,
+                            isLoadingMore = false,
+                            errorMessage = null
+                        )
+                    }
+                }
+                if (applied) gridState.scrollToItem(0)
+            }.onFailure { err ->
+                viewModel.updateCatalog(kind) { prev ->
+                    if (viewModel.contextGeneration != reqGen ||
+                        prev.selectedCategoryId != reqCategoryId ||
+                        prev.sort != reqSort ||
+                        prev.reloadKey != reqReloadKey
+                    ) {
+                        prev
+                    } else {
+                        prev.copy(
+                            isLoading = false,
+                            isLoadingMore = false,
+                            errorMessage = redactErrorMessage(err.message)
+                        )
+                    }
+                }
+            }
+        } finally {
+            viewModel.updateCatalog(kind) { prev ->
+                if (viewModel.contextGeneration == reqGen &&
+                    prev.selectedCategoryId == reqCategoryId &&
+                    prev.sort == reqSort &&
+                    prev.reloadKey == reqReloadKey &&
+                    prev.isLoading
+                ) {
+                    prev.copy(isLoading = false)
+                } else {
+                    prev
+                }
             }
         }
     }
 
-    val shouldLoadMore by remember(sourceId, kind, state.sort, state.selectedCategoryId, state.reloadKey, state.hasMore, state.isLoading, state.isLoadingMore, state.items.size) {
-        derivedStateOf {
-            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            state.hasMore && !state.isLoading && !state.isLoadingMore && lastVisible >= state.items.size - 10 && state.items.isNotEmpty()
-        }
-    }
+    LaunchedEffect(connectedInstanceId, sourceId, kind, state.sort, state.selectedCategoryId, state.reloadKey) {
+        val reqGen = viewModel.contextGeneration
+        val reqSourceId = sourceId
+        val reqCategoryId = state.selectedCategoryId
+        val reqSort = state.sort
+        val reqReloadKey = state.reloadKey
+        if (connectedInstanceId.isBlank() || reqSourceId.isBlank()) return@LaunchedEffect
 
-    LaunchedEffect(sourceId, kind, state.sort, state.selectedCategoryId, state.reloadKey, shouldLoadMore, state.items.size) {
-        if (!shouldLoadMore) return@LaunchedEffect
-        viewModel.updateCatalog(kind) { it.copy(isLoadingMore = true) }
-        val nextPage = state.currentPage + 1
-        repository.loadCatalogPage(
-            sourceId = sourceId,
-            kind = kind,
-            sort = state.sort,
-            page = nextPage,
-            limit = CATALOG_PAGE_SIZE,
-            categoryId = state.selectedCategoryId
-        ).onSuccess { page ->
-            viewModel.updateCatalog(kind) { prev ->
-                val merged = prev.items + page.items
-                prev.copy(
-                    items = merged,
-                    totalCount = page.total.coerceAtLeast(merged.size),
-                    currentPage = nextPage,
-                    hasMore = page.hasMore,
-                    isLoadingMore = false
-                )
-            }
-        }.onFailure {
-            viewModel.updateCatalog(kind) { it.copy(isLoadingMore = false) }
+        snapshotFlow {
+            gridState.layoutInfo.visibleItemsInfo.lastOrNull { it.key != "loading_more" }?.index ?: -1
         }
+            .distinctUntilChanged()
+            .conflate()
+            .collect { lastVisible ->
+                val current = viewModel.catalogStateFor(kind).value
+                if (!current.hasMore ||
+                    current.isLoading ||
+                    current.isLoadingMore ||
+                    current.items.isEmpty() ||
+                    viewModel.contextGeneration != reqGen ||
+                    current.loadedSourceId != reqSourceId ||
+                    current.selectedCategoryId != reqCategoryId ||
+                    current.sort != reqSort ||
+                    current.reloadKey != reqReloadKey ||
+                    lastVisible < current.items.size - 10
+                ) {
+                    return@collect
+                }
+                val reqPage = current.currentPage + 1
+                var started = false
+                viewModel.updateCatalog(kind) { prev ->
+                    if (viewModel.contextGeneration != reqGen ||
+                        prev.loadedSourceId != reqSourceId ||
+                        prev.selectedCategoryId != reqCategoryId ||
+                        prev.sort != reqSort ||
+                        prev.reloadKey != reqReloadKey ||
+                        prev.currentPage != reqPage - 1 ||
+                        prev.isLoadingMore
+                    ) {
+                        started = false
+                        prev
+                    } else {
+                        started = true
+                        prev.copy(isLoadingMore = true)
+                    }
+                }
+                if (!started) return@collect
+                try {
+                    repository.loadCatalogPage(
+                        sourceId = reqSourceId,
+                        kind = kind,
+                        sort = reqSort,
+                        page = reqPage,
+                        limit = CATALOG_PAGE_SIZE,
+                        categoryId = reqCategoryId
+                    ).onSuccess { page ->
+                        viewModel.updateCatalog(kind) { prev ->
+                            if (viewModel.contextGeneration != reqGen ||
+                                prev.loadedSourceId != reqSourceId ||
+                                prev.selectedCategoryId != reqCategoryId ||
+                                prev.sort != reqSort ||
+                                prev.reloadKey != reqReloadKey ||
+                                prev.currentPage != reqPage - 1
+                            ) {
+                                prev
+                            } else {
+                                val merged = prev.items + page.items
+                                prev.copy(
+                                    items = merged,
+                                    totalCount = page.total.coerceAtLeast(merged.size),
+                                    currentPage = reqPage,
+                                    hasMore = page.hasMore,
+                                    isLoadingMore = false
+                                )
+                            }
+                        }
+                    }
+                } finally {
+                    viewModel.updateCatalog(kind) { prev ->
+                        if (viewModel.contextGeneration == reqGen &&
+                            prev.loadedSourceId == reqSourceId &&
+                            prev.selectedCategoryId == reqCategoryId &&
+                            prev.sort == reqSort &&
+                            prev.reloadKey == reqReloadKey &&
+                            prev.isLoadingMore
+                        ) {
+                            prev.copy(isLoadingMore = false)
+                        } else {
+                            prev
+                        }
+                    }
+                }
+            }
     }
 
     val lastFocusedId = viewModel.getLastFocusedKey(stateKey)
@@ -205,26 +331,28 @@ private fun CatalogGridContent(
             ?: if (state.items.isNotEmpty()) 0 else -1
     }
 
-    LaunchedEffect(focusRestoreToken, state.isLoading, state.hasLoaded, state.errorMessage) {
-        if (focusRestoreToken > lastHandledToken && !state.isLoading && (state.isLoadedFor(sourceId) || state.errorMessage != null)) {
-            if (restoreIdx >= 0 && state.items.isNotEmpty()) {
-                val visible = gridState.layoutInfo.visibleItemsInfo.any { it.index == restoreIdx }
-                if (!visible) gridState.scrollToItem((restoreIdx - 5).coerceAtLeast(0))
-                withFrameNanos { }
-                withFrameNanos { }
-                if (runCatching { restoreItemFocus.requestFocus() }.isSuccess) {
-                    lastHandledToken = focusRestoreToken
-                } else {
-                    runCatching { categoryButtonFocus.requestFocus() }
-                    lastHandledToken = focusRestoreToken
-                }
-            } else {
-                withFrameNanos { }
-                withFrameNanos { }
+    LaunchedEffect(focusRestoreToken, isConnecting, state.isLoading, state.hasLoaded, state.errorMessage, connectedInstanceId) {
+        if (isConnecting || state.isLoading) return@LaunchedEffect
+        val ready = state.isLoadedFor(sourceId) ||
+            state.errorMessage != null ||
+            sourceId.isBlank() ||
+            connectedInstanceId.isBlank()
+        if (!ready || !viewModel.hasPendingFocusRestore(destination)) return@LaunchedEffect
+
+        if (restoreIdx >= 0 && state.items.isNotEmpty()) {
+            val visible = gridState.layoutInfo.visibleItemsInfo.any { it.index == restoreIdx }
+            if (!visible) gridState.scrollToItem((restoreIdx - 5).coerceAtLeast(0))
+            withFrameNanos { }
+            withFrameNanos { }
+            if (runCatching { restoreItemFocus.requestFocus() }.isFailure) {
                 runCatching { categoryButtonFocus.requestFocus() }
-                lastHandledToken = focusRestoreToken
             }
+        } else {
+            withFrameNanos { }
+            withFrameNanos { }
+            runCatching { categoryButtonFocus.requestFocus() }
         }
+        viewModel.consumeFocusRestore(destination)
     }
 
     Column(
@@ -247,7 +375,9 @@ private fun CatalogGridContent(
                     label = "Category: $selectedCategoryName",
                     icon = Icons.Rounded.Category,
                     onClick = { showCategoryPicker = true },
-                    modifier = Modifier.focusRequester(categoryButtonFocus)
+                    modifier = Modifier
+                        .widthIn(max = 280.dp)
+                        .focusRequester(categoryButtonFocus)
                 )
                 CatalogueSort.entries.forEach { option ->
                     val shortLabel = when (option) {
@@ -262,7 +392,18 @@ private fun CatalogGridContent(
                             if (state.sort != option) {
                                 viewModel.clearScrollPosition(stateKey)
                                 viewModel.clearLastFocusedKey(stateKey)
-                                viewModel.updateCatalog(kind) { it.copy(sort = option, errorMessage = null) }
+                                viewModel.updateCatalog(kind) {
+                                    it.copy(
+                                        sort = option,
+                                        items = emptyList(),
+                                        totalCount = 0,
+                                        currentPage = 0,
+                                        hasMore = false,
+                                        isLoading = true,
+                                        isLoadingMore = false,
+                                        errorMessage = null
+                                    )
+                                }
                             }
                         }
                     )
@@ -271,6 +412,9 @@ private fun CatalogGridContent(
         }
 
         when {
+            isConnecting && state.items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                TvLoadingIndicator(label = "Connecting to server…")
+            }
             state.isLoading && state.items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 TvLoadingIndicator(label = "Loading ${screenTitle.lowercase()}…")
             }
@@ -282,7 +426,18 @@ private fun CatalogGridContent(
                     onRetry = {
                         viewModel.clearScrollPosition(stateKey)
                         viewModel.clearLastFocusedKey(stateKey)
-                        viewModel.updateCatalog(kind) { it.copy(reloadKey = it.reloadKey + 1) }
+                        viewModel.updateCatalog(kind) {
+                            it.copy(
+                                items = emptyList(),
+                                totalCount = 0,
+                                currentPage = 0,
+                                hasMore = false,
+                                isLoading = true,
+                                isLoadingMore = false,
+                                errorMessage = null,
+                                reloadKey = it.reloadKey + 1
+                            )
+                        }
                     }
                 )
             }
@@ -292,41 +447,53 @@ private fun CatalogGridContent(
                     detail = "Try choosing another category or sort order."
                 )
             }
-            else -> LazyVerticalGrid(
-                state = gridState,
-                columns = GridCells.Fixed(5),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                itemsIndexed(state.items, key = { idx, item -> "${idx}_${item.id}" }) { idx, item ->
-                    PosterCard(
-                        title = item.name,
-                        imageUrl = item.imageUrl,
-                        kind = kind,
-                        rating = item.rating,
-                        isFavorite = item.id in favoriteIds,
-                        cardWidth = Dp.Unspecified,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(if (idx == restoreIdx) Modifier.focusRequester(restoreItemFocus) else Modifier),
-                        onFocusChanged = { focused ->
-                            if (focused) viewModel.saveLastFocusedKey(stateKey, item.id)
-                        },
-                        onClick = {
-                            viewModel.saveLastFocusedKey(stateKey, item.id)
-                            onOpenDetail(item)
+            else -> Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusProperties {
+                        exit = { direction ->
+                            if (direction == FocusDirection.Right) FocusRequester.Cancel
+                            else FocusRequester.Default
                         }
-                    )
-                }
-                if (state.isLoadingMore) {
-                    item(key = "loading_more", span = { GridItemSpan(5) }) {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().padding(16.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("Loading more…", fontSize = 14.sp, color = palette.textMuted)
+                    }
+                    .focusGroup()
+            ) {
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Fixed(5),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(vertical = 8.dp, horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    itemsIndexed(state.items, key = { idx, item -> "${idx}_${item.id}" }) { idx, item ->
+                        PosterCard(
+                            title = item.name,
+                            imageUrl = item.imageUrl,
+                            kind = kind,
+                            rating = item.rating,
+                            isFavorite = item.id in favoriteIds,
+                            cardWidth = Dp.Unspecified,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (idx == restoreIdx) Modifier.focusRequester(restoreItemFocus) else Modifier),
+                            onFocusChanged = { focused ->
+                                if (focused) viewModel.saveLastFocusedKey(stateKey, item.id)
+                            },
+                            onClick = {
+                                viewModel.saveLastFocusedKey(stateKey, item.id)
+                                onOpenDetail(item)
+                            }
+                        )
+                    }
+                    if (state.isLoadingMore) {
+                        item(key = "loading_more", span = { GridItemSpan(5) }) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("Loading more…", fontSize = 14.sp, color = palette.textMuted)
+                            }
                         }
                     }
                 }
@@ -343,7 +510,18 @@ private fun CatalogGridContent(
                 if (state.selectedCategoryId != categoryId) {
                     viewModel.clearScrollPosition(stateKey)
                     viewModel.clearLastFocusedKey(stateKey)
-                    viewModel.updateCatalog(kind) { it.copy(selectedCategoryId = categoryId, errorMessage = null) }
+                    viewModel.updateCatalog(kind) {
+                        it.copy(
+                            selectedCategoryId = categoryId,
+                            items = emptyList(),
+                            totalCount = 0,
+                            currentPage = 0,
+                            hasMore = false,
+                            isLoading = true,
+                            isLoadingMore = false,
+                            errorMessage = null
+                        )
+                    }
                 }
                 showCategoryPicker = false
             },

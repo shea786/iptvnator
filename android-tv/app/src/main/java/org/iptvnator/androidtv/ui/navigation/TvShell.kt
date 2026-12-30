@@ -116,7 +116,7 @@ fun TvShell(
                 modifier = Modifier
                     .width(railWidth)
                     .fillMaxHeight()
-                    .background(palette.surface.copy(alpha = if (isRailFocused) 0.98f else 1f))
+                    .background(palette.surface)
                     .focusProperties {
                         enter = { railFocusRequester }
                         exit = { direction ->

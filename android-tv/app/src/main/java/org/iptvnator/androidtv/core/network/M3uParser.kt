@@ -9,8 +9,16 @@ import java.io.BufferedReader
 import java.util.Locale
 
 object M3uParser {
-    private val vodExtensions = setOf("mp4", "mkv", "avi", "mov", "m4v", "webm", "flv", "wmv")
+    private val vodExtensions = setOf(
+        "avi", "asf", "divx", "flv", "m2ts", "m4v", "mkv", "mov",
+        "mp4", "mpeg", "mpg", "rm", "rmvb", "vob", "webm", "wmv"
+    )
+    private val moviePathSegments = setOf("movie", "movies", "vod")
+    private const val SERIES_PATH_SEGMENT = "series"
+    private const val LIVE_PATH_SEGMENT = "live"
     private val attributeRegex = Regex("""([A-Za-z0-9_-]+)=(?:"([^"]*)"|'([^']*)'|([^\s,]+))""")
+
+    fun urlHash(directUrl: String): String = sha256Hex(directUrl)
 
     private data class PendingEntry(
         val tvgId: String = "",
@@ -52,7 +60,7 @@ object M3uParser {
                     val entry = pending ?: PendingEntry()
                     pending = null
                     val ext = extractExtension(line)
-                    val isVod = ext in vodExtensions
+                    val kind = classifyKind(line, ext)
                     val group = entry.groupTitle.ifBlank { "Uncategorized" }
                     categories.putIfAbsent(group, CatalogueCategory(id = group, name = group))
                     val stableId = chooseItemId(entry.tvgId, sourceId, line, seenIds)
@@ -61,10 +69,10 @@ object M3uParser {
                         CatalogueItem(
                             id = stableId,
                             name = name,
-                            kind = if (isVod) CatalogueKind.MOVIE else CatalogueKind.LIVE,
+                            kind = kind,
                             categoryId = group,
                             imageUrl = entry.tvgLogo,
-                            containerExtension = if (isVod) ext else "m3u8",
+                            containerExtension = if (kind == CatalogueKind.LIVE) "m3u8" else ext.ifBlank { "mp4" },
                             directUrl = line
                         )
                     )
@@ -110,7 +118,7 @@ object M3uParser {
             page = safePage,
             limit = safeLimit,
             total = sorted.size,
-            revision = 1
+            revision = 1L
         )
     }
 
@@ -142,11 +150,55 @@ object M3uParser {
         for (i in line.indices) {
             when (line[i]) {
                 '"' -> if (!inSingle) inDouble = !inDouble
-                '\'' -> if (!inDouble) inSingle = !inSingle
+                '\'' -> if (!inDouble) {
+                    if (inSingle) {
+                        inSingle = false
+                    } else if (i > 0 && line[i - 1] == '=') {
+                        inSingle = true
+                    }
+                }
                 ',' -> if (!inDouble && !inSingle) return i
             }
         }
         return -1
+    }
+
+    internal fun pathSegmentsOf(url: String): List<String> {
+        val withoutFragAndQuery = url.substringBefore('#').substringBefore('?')
+        val pathPart = if (withoutFragAndQuery.contains("://")) {
+            val afterScheme = withoutFragAndQuery.substringAfter("://")
+            val slash = afterScheme.indexOf('/')
+            if (slash >= 0) afterScheme.substring(slash) else ""
+        } else {
+            withoutFragAndQuery
+        }
+        return pathPart.split('/')
+            .filter { it.isNotEmpty() }
+            .map { it.lowercase(Locale.US) }
+    }
+
+    private fun classifyKind(url: String, ext: String): CatalogueKind {
+        if (ext == "mpd") return CatalogueKind.LIVE
+        val segments = pathSegmentsOf(url)
+        val liveIndex = segments.indexOf(LIVE_PATH_SEGMENT)
+        val movieIndex = segments.indexOfFirst { it in moviePathSegments }
+        val seriesIndex = segments.indexOf(SERIES_PATH_SEGMENT)
+
+        var bestIndex = Int.MAX_VALUE
+        var bestKind: CatalogueKind? = null
+        if (liveIndex in 0 until bestIndex) {
+            bestIndex = liveIndex
+            bestKind = CatalogueKind.LIVE
+        }
+        if (movieIndex in 0 until bestIndex) {
+            bestIndex = movieIndex
+            bestKind = CatalogueKind.MOVIE
+        }
+        if (seriesIndex in 0 until bestIndex) {
+            bestKind = CatalogueKind.SERIES
+        }
+        if (bestKind != null) return bestKind
+        return if (ext in vodExtensions) CatalogueKind.MOVIE else CatalogueKind.LIVE
     }
 
     private fun extractExtension(url: String): String {

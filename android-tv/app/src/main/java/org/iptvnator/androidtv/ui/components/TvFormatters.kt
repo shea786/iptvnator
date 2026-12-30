@@ -70,7 +70,8 @@ fun FavoriteItem.toCatalogueItem(): CatalogueItem = CatalogueItem(
     kind = kind,
     categoryId = categoryId,
     imageUrl = imageUrl,
-    containerExtension = containerExtension.ifBlank { "mp4" }
+    containerExtension = containerExtension.ifBlank { "mp4" },
+    directUrl = directUrl
 )
 
 fun HistoryItem.toCatalogueItem(): CatalogueItem = CatalogueItem(
@@ -78,7 +79,8 @@ fun HistoryItem.toCatalogueItem(): CatalogueItem = CatalogueItem(
     name = name,
     kind = kind,
     imageUrl = imageUrl,
-    containerExtension = containerExtension.ifBlank { "mp4" }
+    containerExtension = containerExtension.ifBlank { "mp4" },
+    directUrl = directUrl
 )
 
 fun PlaybackProgress.toCatalogueItem(): CatalogueItem = CatalogueItem(
@@ -86,7 +88,8 @@ fun PlaybackProgress.toCatalogueItem(): CatalogueItem = CatalogueItem(
     name = name.ifBlank { itemId },
     kind = kind,
     imageUrl = imageUrl,
-    containerExtension = containerExtension.ifBlank { "mp4" }
+    containerExtension = containerExtension.ifBlank { "mp4" },
+    directUrl = directUrl
 )
 
 fun PlaybackProgress.toPlaybackTarget(resume: Boolean = true): PlaybackTarget = PlaybackTarget(
@@ -97,5 +100,6 @@ fun PlaybackProgress.toPlaybackTarget(resume: Boolean = true): PlaybackTarget = 
     imageUrl = imageUrl,
     containerExtension = containerExtension.ifBlank { "mp4" },
     seriesId = seriesId,
-    startPositionMs = if (resume && !isFinished) positionMs else 0L
+    startPositionMs = if (resume && !isFinished) positionMs else 0L,
+    directUrl = directUrl
 )
