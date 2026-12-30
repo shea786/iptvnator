@@ -1,0 +1,239 @@
+package org.iptvnator.androidtv.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Icon
+import androidx.tv.material3.Text
+import coil.compose.AsyncImage
+import org.iptvnator.androidtv.core.model.CatalogueItem
+import org.iptvnator.androidtv.core.model.CatalogueKind
+import org.iptvnator.androidtv.core.model.PlaybackProgress
+import org.iptvnator.androidtv.core.model.PlaybackTarget
+import org.iptvnator.androidtv.core.model.SeriesDetails
+import org.iptvnator.androidtv.core.model.VodDetails
+import org.iptvnator.androidtv.core.storage.LibraryRepository
+import org.iptvnator.androidtv.ui.components.TvActionButton
+import org.iptvnator.androidtv.ui.components.TvBadge
+import org.iptvnator.androidtv.ui.components.TvLoadingIndicator
+import org.iptvnator.androidtv.ui.components.formatDurationMs
+import org.iptvnator.androidtv.ui.components.progressKey
+import org.iptvnator.androidtv.ui.components.redactErrorMessage
+import org.iptvnator.androidtv.ui.theme.LocalTvPalette
+
+@Composable
+fun DetailScreen(
+    sourceId: String,
+    item: CatalogueItem,
+    repository: LibraryRepository,
+    isFavorite: Boolean,
+    progressMap: Map<String, PlaybackProgress>,
+    onPlayTarget: (PlaybackTarget) -> Unit,
+    onOpenInVlc: (PlaybackTarget) -> Unit,
+    onToggleFavorite: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalTvPalette.current
+    var isLoading by remember(sourceId, item.id) { mutableStateOf(true) }
+    var vodDetails by remember(sourceId, item.id) { mutableStateOf<VodDetails?>(null) }
+    var seriesDetails by remember(sourceId, item.id) { mutableStateOf<SeriesDetails?>(null) }
+    var errorMessage by remember(sourceId, item.id) { mutableStateOf<String?>(null) }
+    var selectedSeason by remember(sourceId, item.id) { mutableIntStateOf(1) }
+    val primaryFocus = remember { FocusRequester() }
+
+    LaunchedEffect(sourceId, item.id, item.kind) {
+        isLoading = true
+        errorMessage = null
+        if (item.kind == CatalogueKind.SERIES) {
+            repository.loadSeriesDetails(sourceId, item.id)
+                .onSuccess { details ->
+                    seriesDetails = details
+                    selectedSeason = details.seasons.firstOrNull()?.seasonNumber
+                        ?: details.episodesBySeason.keys.minOrNull()
+                        ?: 1
+                }
+                .onFailure { errorMessage = redactErrorMessage(it.message) }
+        } else {
+            repository.loadVodDetails(sourceId, item.id)
+                .onSuccess { vodDetails = it }
+                .onFailure { errorMessage = redactErrorMessage(it.message) }
+        }
+        isLoading = false
+    }
+
+    LaunchedEffect(isLoading, seriesDetails != null, vodDetails != null) {
+        if (!isLoading) {
+            withFrameNanos { }
+            runCatching { primaryFocus.requestFocus() }
+        }
+    }
+
+    val title = vodDetails?.name?.ifBlank { item.name } ?: seriesDetails?.name?.ifBlank { item.name } ?: item.name
+    val posterUrl = vodDetails?.posterUrl?.ifBlank { item.imageUrl } ?: seriesDetails?.posterUrl?.ifBlank { item.imageUrl } ?: item.imageUrl
+    val backdropUrl = vodDetails?.backdropUrl?.ifBlank { posterUrl } ?: seriesDetails?.backdropUrl?.ifBlank { posterUrl } ?: posterUrl
+    val plot = vodDetails?.plot ?: seriesDetails?.plot.orEmpty()
+    val genre = vodDetails?.genre ?: seriesDetails?.genre.orEmpty()
+    val releaseDate = vodDetails?.releaseDate ?: seriesDetails?.releaseDate.orEmpty()
+    val rating = vodDetails?.rating?.ifBlank { item.rating } ?: seriesDetails?.rating?.ifBlank { item.rating } ?: item.rating
+    val duration = vodDetails?.duration.orEmpty()
+    val cast = vodDetails?.cast ?: seriesDetails?.cast.orEmpty()
+    val director = vodDetails?.director.orEmpty()
+
+    val movieProgress = progressMap[progressKey(sourceId, CatalogueKind.MOVIE, item.id)]
+    val canResumeMovie = item.kind == CatalogueKind.MOVIE && movieProgress != null && movieProgress.positionMs >= 5_000L && !movieProgress.isFinished
+
+    val seasonEpisodes = seriesDetails?.episodesBySeason?.get(selectedSeason).orEmpty()
+    val firstEpisode = seriesDetails?.seasons?.firstNotNullOfOrNull { seriesDetails?.episodesBySeason?.get(it.seasonNumber)?.firstOrNull() }
+        ?: seasonEpisodes.firstOrNull()
+
+    fun movieTarget(startMs: Long) = PlaybackTarget(
+        sourceId = sourceId,
+        itemId = item.id,
+        title = title,
+        kind = CatalogueKind.MOVIE,
+        imageUrl = posterUrl,
+        containerExtension = vodDetails?.containerExtension?.ifBlank { item.containerExtension } ?: item.containerExtension,
+        startPositionMs = startMs,
+        directUrl = item.directUrl
+    )
+
+    fun episodeTarget(ep: org.iptvnator.androidtv.core.model.EpisodeInfo, startMs: Long) = PlaybackTarget(
+        sourceId = sourceId,
+        itemId = ep.id,
+        title = "$title · S${ep.seasonNumber}E${ep.episodeNumber} · ${ep.title}",
+        kind = CatalogueKind.SERIES,
+        imageUrl = ep.imageUrl.ifBlank { posterUrl },
+        containerExtension = ep.containerExtension.ifBlank { "mp4" },
+        seriesId = item.id,
+        startPositionMs = startMs
+    )
+
+    Box(modifier = modifier.fillMaxSize().background(palette.background)) {
+        if (backdropUrl.isNotBlank()) {
+            AsyncImage(model = backdropUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
+        Box(
+            modifier = Modifier.fillMaxSize().background(
+                Brush.horizontalGradient(0f to palette.background.copy(alpha = 0.96f), 0.6f to palette.background.copy(alpha = 0.85f), 1f to palette.background.copy(alpha = 0.52f))
+            )
+        )
+        Box(
+            modifier = Modifier.fillMaxSize().background(
+                Brush.verticalGradient(0f to palette.background.copy(alpha = 0.45f), 0.55f to palette.background.copy(alpha = 0.88f), 1f to palette.background)
+            )
+        )
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 28.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            item(key = "back") {
+                TvActionButton(label = "Back", icon = Icons.AutoMirrored.Rounded.ArrowBack, onClick = onBack)
+            }
+            item(key = "header") {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.Top) {
+                    Box(
+                        modifier = Modifier.width(176.dp).height(264.dp).clip(RoundedCornerShape(14.dp)).background(palette.surfaceElevated),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(if (item.kind == CatalogueKind.SERIES) Icons.Rounded.Tv else Icons.Rounded.Movie, contentDescription = null, tint = palette.textMuted.copy(alpha = 0.5f), modifier = Modifier.size(48.dp))
+                        if (posterUrl.isNotBlank()) {
+                            AsyncImage(model = posterUrl, contentDescription = title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(text = title, fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (releaseDate.isNotBlank()) TvBadge(releaseDate, background = palette.surfaceElevated, contentColor = palette.textPrimary)
+                            if (rating.isNotBlank() && rating != "0") TvBadge("Rating $rating", background = palette.warning.copy(alpha = 0.22f), contentColor = palette.warning)
+                            if (duration.isNotBlank()) TvBadge(duration, background = palette.surfaceElevated, contentColor = palette.textPrimary)
+                            if (genre.isNotBlank()) TvBadge(genre.split(',').first().trim(), background = palette.surfaceElevated, contentColor = palette.textSecondary)
+                        }
+                        if (plot.isNotBlank()) {
+                            Text(text = plot, fontSize = 15.sp, lineHeight = 22.sp, color = palette.textSecondary, maxLines = 4)
+                        } else if (errorMessage != null) {
+                            Text(text = "Details unavailable: $errorMessage", fontSize = 14.sp, color = palette.warning)
+                        }
+                        if (director.isNotBlank()) Text("Director: $director", fontSize = 14.sp, color = palette.textMuted, maxLines = 1)
+                        if (cast.isNotBlank()) Text("Cast: $cast", fontSize = 14.sp, color = palette.textMuted, maxLines = 2)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (item.kind == CatalogueKind.MOVIE) {
+                                if (canResumeMovie) {
+                                    val resumePos = movieProgress!!.positionMs
+                                    TvActionButton(label = "Resume from ${formatDurationMs(resumePos)}", icon = Icons.Rounded.PlayArrow, primary = true, onClick = { onPlayTarget(movieTarget(resumePos)) }, modifier = Modifier.focusRequester(primaryFocus))
+                                    TvActionButton(label = "Start Over", icon = Icons.Rounded.Replay, onClick = { onPlayTarget(movieTarget(0L)) })
+                                } else {
+                                    TvActionButton(label = "Play", icon = Icons.Rounded.PlayArrow, primary = true, onClick = { onPlayTarget(movieTarget(0L)) }, modifier = Modifier.focusRequester(primaryFocus))
+                                }
+                                TvActionButton(label = "Open in VLC", icon = Icons.AutoMirrored.Rounded.OpenInNew, onClick = { onOpenInVlc(movieTarget(if (canResumeMovie) movieProgress?.positionMs ?: 0L else 0L)) })
+                            } else if (firstEpisode != null) {
+                                val epProg = progressMap[progressKey(sourceId, CatalogueKind.SERIES, firstEpisode.id)]
+                                val resumeMs = if (epProg != null && epProg.positionMs >= 5_000L && !epProg.isFinished) epProg.positionMs else 0L
+                                TvActionButton(label = if (resumeMs > 0L) "Resume S${firstEpisode.seasonNumber}E${firstEpisode.episodeNumber}" else "Play S${firstEpisode.seasonNumber}E${firstEpisode.episodeNumber}", icon = Icons.Rounded.PlayArrow, primary = true, onClick = { onPlayTarget(episodeTarget(firstEpisode, resumeMs)) }, modifier = Modifier.focusRequester(primaryFocus))
+                                TvActionButton(label = "Open in VLC", icon = Icons.AutoMirrored.Rounded.OpenInNew, onClick = { onOpenInVlc(episodeTarget(firstEpisode, resumeMs)) })
+                            }
+                            TvActionButton(label = if (isFavorite) "Remove Favorite" else "Favorite", icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, onClick = onToggleFavorite, modifier = if (item.kind == CatalogueKind.SERIES && firstEpisode == null) Modifier.focusRequester(primaryFocus) else Modifier)
+                        }
+                    }
+                }
+            }
+            if (isLoading) {
+                item(key = "loading") { TvLoadingIndicator("Loading details…", modifier = Modifier.fillMaxWidth().padding(24.dp)) }
+            }
+            if (item.kind == CatalogueKind.SERIES && seriesDetails != null && seriesDetails!!.seasons.isNotEmpty()) {
+                item(key = "seasons") {
+                    DetailSeasonSelector(seasons = seriesDetails!!.seasons, selectedSeasonNumber = selectedSeason, onSelectSeason = { selectedSeason = it })
+                }
+                itemsIndexed(seasonEpisodes, key = { idx, ep -> "${selectedSeason}_${idx}_${ep.id}" }) { _, ep ->
+                    val epProg = progressMap[progressKey(sourceId, CatalogueKind.SERIES, ep.id)]
+                    val resumeMs = if (epProg != null && epProg.positionMs >= 5_000L && !epProg.isFinished) epProg.positionMs else 0L
+                    EpisodeRowCard(episode = ep, progress = epProg, onPlay = { onPlayTarget(episodeTarget(ep, resumeMs)) })
+                }
+            }
+        }
+    }
+}
