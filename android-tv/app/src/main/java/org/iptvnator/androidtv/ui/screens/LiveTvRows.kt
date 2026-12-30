@@ -33,6 +33,7 @@ import org.iptvnator.androidtv.ui.theme.LocalTvPalette
 internal fun LiveCategoryRow(
     label: String,
     selected: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val palette = LocalTvPalette.current
@@ -40,7 +41,7 @@ internal fun LiveCategoryRow(
         onClick = onClick,
         selected = selected,
         focusedScale = 1.02f,
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
         Text(
             text = label,
@@ -61,7 +62,8 @@ internal fun LiveChannelRow(
     isSelected: Boolean,
     isFavorite: Boolean,
     onFocusChanged: (Boolean) -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val palette = LocalTvPalette.current
     TvFocusableCard(
@@ -69,7 +71,7 @@ internal fun LiveChannelRow(
         selected = isSelected,
         focusedScale = 1.02f,
         onFocusChanged = onFocusChanged,
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier

@@ -21,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -46,20 +47,16 @@ import org.iptvnator.androidtv.ui.screens.LiveTvScreen
 import org.iptvnator.androidtv.ui.screens.SearchScreen
 import org.iptvnator.androidtv.ui.screens.SettingsScreen
 import org.iptvnator.androidtv.ui.screens.SetupScreen
+import org.iptvnator.androidtv.ui.state.TvAppViewModel
 import org.iptvnator.androidtv.ui.theme.IptvnatorTvTheme
 import org.iptvnator.androidtv.ui.theme.LocalTvPalette
-
-private data class PlaybackSession(
-    val target: PlaybackTarget,
-    val channelList: List<CatalogueItem> = emptyList(),
-    val currentChannelIndex: Int = -1
-)
 
 @Composable
 fun IptvnatorTvApp(
     repository: LibraryRepository,
     onOpenInVlc: (url: String, title: String, positionMs: Long) -> Boolean,
-    appVersion: String = "0.1.0"
+    appVersion: String = "0.1.0",
+    viewModel: TvAppViewModel = viewModel()
 ) {
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
@@ -69,13 +66,15 @@ fun IptvnatorTvApp(
     val favorites by repository.favoritesFlow.collectAsState()
     val history by repository.historyFlow.collectAsState()
     val progressMap by repository.progressMapFlow.collectAsState()
+    val navState by viewModel.navState.collectAsState()
 
     var hydrated by remember { mutableStateOf(false) }
-    var destination by remember { mutableStateOf(TvDestination.HOME) }
-    var detailItem by remember { mutableStateOf<CatalogueItem?>(null) }
-    var activePlayback by remember { mutableStateOf<PlaybackSession?>(null) }
     var noticeMessage by remember { mutableStateOf<String?>(null) }
     var attemptedAutoConnect by remember { mutableStateOf(false) }
+    var initialConnectInProgress by remember { mutableStateOf(false) }
+    var lastSyncedKey by remember { mutableStateOf("") }
+    var isRailFocused by remember { mutableStateOf(false) }
+    var exitArmed by remember { mutableStateOf(false) }
     val railFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
@@ -83,14 +82,29 @@ fun IptvnatorTvApp(
         hydrated = true
         if (initial.serverUrl.isNotBlank() && !attemptedAutoConnect) {
             attemptedAutoConnect = true
-            repository.connect(initial.serverUrl, initial.accessToken).onSuccess {
-                repository.loadSources()
-                repository.loadProfiles()
+            initialConnectInProgress = true
+            try {
+                repository.connect(initial.serverUrl, initial.accessToken).onSuccess { inst ->
+                    val resolvedSourceId = repository.currentSettings().activeSourceId
+                    if (resolvedSourceId.isNotBlank()) {
+                        lastSyncedKey = "${inst.instanceId}:$resolvedSourceId"
+                    }
+                }
+            } finally {
+                initialConnectInProgress = false
             }
         }
     }
     LaunchedEffect(noticeMessage) {
         if (noticeMessage != null) { delay(4000L); noticeMessage = null }
+    }
+    LaunchedEffect(exitArmed) {
+        if (exitArmed) { delay(2500L); exitArmed = false }
+    }
+    LaunchedEffect(isRailFocused, navState.destination, navState.detailSession) {
+        if (!isRailFocused || navState.destination != TvDestination.HOME || navState.detailSession != null) {
+            exitArmed = false
+        }
     }
 
     val activeSource = remember(sources, settings.activeSourceId) {
@@ -98,15 +112,28 @@ fun IptvnatorTvApp(
     }
     val activeSourceId = activeSource?.id ?: settings.activeSourceId
 
-    LaunchedEffect(activeSourceId, connectionState) {
-        if (connectionState is ConnectionState.Connected && activeSourceId.isNotBlank()) {
-            repository.loadFavorites(activeSourceId)
-            repository.loadHistory(activeSourceId)
-            repository.loadContinueWatching(activeSourceId)
-        }
+    LaunchedEffect(activeSourceId) {
+        viewModel.onSourceChanged(activeSourceId)
     }
 
-    fun launchPlayback(target: PlaybackTarget, list: List<CatalogueItem> = emptyList(), index: Int = -1) {
+    LaunchedEffect(activeSourceId, connectionState, initialConnectInProgress) {
+        if (initialConnectInProgress) return@LaunchedEffect
+        val connected = connectionState as? ConnectionState.Connected ?: return@LaunchedEffect
+        if (activeSourceId.isBlank()) return@LaunchedEffect
+        val syncKey = "${connected.instance.instanceId}:$activeSourceId"
+        if (syncKey == lastSyncedKey) return@LaunchedEffect
+        lastSyncedKey = syncKey
+        repository.loadFavorites(activeSourceId)
+        repository.loadHistory(activeSourceId)
+        repository.loadContinueWatching(activeSourceId)
+    }
+
+    fun launchPlayback(
+        target: PlaybackTarget,
+        list: List<CatalogueItem> = emptyList(),
+        index: Int = -1,
+        fromLiveTab: Boolean = false
+    ) {
         scope.launch {
             repository.recordHistory(target.sourceId, target)
             if (settings.playerBackend == PlayerBackend.VLC) {
@@ -114,7 +141,7 @@ fun IptvnatorTvApp(
                 if (url != null && onOpenInVlc(url, target.title, target.startPositionMs)) return@launch
                 noticeMessage = "VLC unavailable — opening built-in player."
             }
-            activePlayback = PlaybackSession(target, list, index)
+            viewModel.startPlayback(target, list, index, fromLiveTab = fromLiveTab)
         }
     }
 
@@ -133,11 +160,10 @@ fun IptvnatorTvApp(
     fun connectToServer(serverUrl: String, accessToken: String) {
         scope.launch {
             repository.connect(serverUrl, accessToken)
-                .onSuccess {
-                    val loadedSources = repository.loadSources().getOrDefault(emptyList())
-                    repository.loadProfiles()
-                    if (loadedSources.isNotEmpty() && settings.activeSourceId.isBlank()) {
-                        repository.updateSettings { it.copy(activeSourceId = loadedSources.first().id) }
+                .onSuccess { inst ->
+                    val resolvedSourceId = repository.currentSettings().activeSourceId
+                    if (resolvedSourceId.isNotBlank()) {
+                        lastSyncedKey = "${inst.instanceId}:$resolvedSourceId"
                     }
                     noticeMessage = "Connected to server."
                 }
@@ -152,8 +178,8 @@ fun IptvnatorTvApp(
                 !hydrated -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     TvLoadingIndicator("Starting IPTVnator TV…")
                 }
-                activePlayback != null -> {
-                    val session = activePlayback!!
+                navState.activePlayback != null -> {
+                    val session = navState.activePlayback!!
                     PlayerScreen(
                         target = session.target,
                         channelList = session.channelList,
@@ -161,7 +187,7 @@ fun IptvnatorTvApp(
                         streamUrlProvider = { t, fmt -> repository.buildStreamUrl(t.sourceId, t, fmt) },
                         onChannelSwitch = { item, index ->
                             val nextTarget = item.toPlaybackTarget(activeSourceId)
-                            activePlayback = session.copy(target = nextTarget, currentChannelIndex = index)
+                            viewModel.switchPlaybackChannel(item, index, nextTarget)
                             scope.launch { repository.recordHistory(activeSourceId, nextTarget) }
                         },
                         onProgressUpdate = { t, pos, dur -> scope.launch { repository.reportProgress(t.sourceId, t, pos, dur) } },
@@ -179,13 +205,7 @@ fun IptvnatorTvApp(
                                 noticeMessage = "External VLC app is not installed on this device."
                             }
                         },
-                        onExit = {
-                            activePlayback = null
-                            scope.launch {
-                                delay(80L)
-                                runCatching { railFocus.requestFocus() }
-                            }
-                        }
+                        onExit = { viewModel.exitPlayback() }
                     )
                 }
                 settings.serverUrl.isBlank() -> SetupScreen(
@@ -195,8 +215,19 @@ fun IptvnatorTvApp(
                     onConnect = ::connectToServer
                 )
                 else -> {
-                    BackHandler(enabled = detailItem != null || destination != TvDestination.HOME) {
-                        if (detailItem != null) detailItem = null else destination = TvDestination.HOME
+                    val activeDetail = navState.detailSession
+                    val handleBack = activeDetail != null || !isRailFocused || navState.destination != TvDestination.HOME || !exitArmed
+                    BackHandler(enabled = handleBack) {
+                        when {
+                            activeDetail != null -> viewModel.closeDetail()
+                            !isRailFocused -> runCatching { railFocus.requestFocus() }
+                            navState.destination != TvDestination.HOME ->
+                                viewModel.selectDestination(TvDestination.HOME, focusContent = false)
+                            else -> {
+                                exitArmed = true
+                                noticeMessage = "Press Back again to exit"
+                            }
+                        }
                     }
                     val summary = when (val st = connectionState) {
                         is ConnectionState.Connected -> st.activeSource?.title?.ifBlank { redactUrlForUi(st.serverUrl) }
@@ -206,69 +237,127 @@ fun IptvnatorTvApp(
                         ConnectionState.Disconnected -> "Disconnected"
                     }
                     TvShell(
-                        selected = destination,
-                        onSelect = { detailItem = null; destination = it },
+                        selected = navState.destination,
+                        onSelect = { viewModel.selectDestination(it, focusContent = true) },
                         connectionSummary = summary,
                         isConnected = connectionState is ConnectionState.Connected,
-                        railFocusRequester = railFocus
+                        railFocusRequester = railFocus,
+                        onRailFocusChanged = { isRailFocused = it }
                     ) {
-                        val activeDetail = detailItem
                         if (activeDetail != null) {
                             DetailScreen(
-                                sourceId = activeSourceId, item = activeDetail, repository = repository,
+                                session = activeDetail,
+                                repository = repository,
                                 isFavorite = favorites.any {
-                                    it.sourceId == activeSourceId &&
-                                        it.kind == activeDetail.kind &&
-                                        it.itemId == activeDetail.id
+                                    it.sourceId == activeDetail.sourceId &&
+                                        it.kind == activeDetail.item.kind &&
+                                        it.itemId == activeDetail.item.id
                                 },
-                                progressMap = progressMap, onPlayTarget = { launchPlayback(it) },
+                                progressMap = progressMap,
+                                viewModel = viewModel,
+                                focusRestoreToken = navState.detailFocusRestoreToken,
+                                onPlayTarget = { launchPlayback(it) },
                                 onOpenInVlc = ::launchExternalVlc,
-                                onToggleFavorite = { scope.launch { repository.toggleFavorite(activeSourceId, activeDetail) } },
-                                onBack = {
-                                    detailItem = null
-                                    scope.launch {
-                                        delay(80L)
-                                        runCatching { railFocus.requestFocus() }
+                                onToggleFavorite = {
+                                    scope.launch { repository.toggleFavorite(activeDetail.sourceId, activeDetail.item) }
+                                },
+                                onBack = { viewModel.closeDetail() }
+                            )
+                        } else {
+                            val restoreToken = navState.focusRestoreTokens[navState.destination] ?: 0
+                            when (navState.destination) {
+                                TvDestination.HOME -> HomeScreen(
+                                    sourceId = activeSourceId,
+                                    sourceTitle = activeSource?.title.orEmpty(),
+                                    repository = repository,
+                                    favorites = favorites,
+                                    history = history,
+                                    progressMap = progressMap,
+                                    viewModel = viewModel,
+                                    focusRestoreToken = restoreToken,
+                                    onPlayLive = { ch, list, idx ->
+                                        launchPlayback(ch.toPlaybackTarget(activeSourceId), list, idx)
+                                    },
+                                    onOpenDetail = { viewModel.openDetail(activeSourceId, it) },
+                                    onBrowseLive = { viewModel.selectDestination(TvDestination.LIVE) }
+                                )
+                                TvDestination.LIVE -> LiveTvScreen(
+                                    sourceId = activeSourceId,
+                                    repository = repository,
+                                    favorites = favorites,
+                                    viewModel = viewModel,
+                                    focusRestoreToken = restoreToken,
+                                    onPlayChannel = { ch, list, idx ->
+                                        launchPlayback(ch.toPlaybackTarget(activeSourceId), list, idx, fromLiveTab = true)
+                                    },
+                                    onOpenInVlc = { launchExternalVlc(it.toPlaybackTarget(activeSourceId)) }
+                                )
+                                TvDestination.MOVIES -> CatalogGridScreen(
+                                    sourceId = activeSourceId,
+                                    kind = CatalogueKind.MOVIE,
+                                    repository = repository,
+                                    favorites = favorites,
+                                    viewModel = viewModel,
+                                    focusRestoreToken = restoreToken,
+                                    onOpenDetail = { viewModel.openDetail(activeSourceId, it) }
+                                )
+                                TvDestination.SERIES -> CatalogGridScreen(
+                                    sourceId = activeSourceId,
+                                    kind = CatalogueKind.SERIES,
+                                    repository = repository,
+                                    favorites = favorites,
+                                    viewModel = viewModel,
+                                    focusRestoreToken = restoreToken,
+                                    onOpenDetail = { viewModel.openDetail(activeSourceId, it) }
+                                )
+                                TvDestination.SEARCH -> SearchScreen(
+                                    sourceId = activeSourceId,
+                                    repository = repository,
+                                    favorites = favorites,
+                                    viewModel = viewModel,
+                                    focusRestoreToken = restoreToken,
+                                    onPlayLive = { ch, list, idx ->
+                                        launchPlayback(ch.toPlaybackTarget(activeSourceId), list, idx)
+                                    },
+                                    onOpenDetail = { viewModel.openDetail(activeSourceId, it) }
+                                )
+                                TvDestination.FAVORITES -> FavoritesScreen(
+                                    sourceId = activeSourceId,
+                                    favorites = favorites,
+                                    viewModel = viewModel,
+                                    focusRestoreToken = restoreToken,
+                                    onPlayLive = { ch, list, idx ->
+                                        launchPlayback(ch.toPlaybackTarget(activeSourceId), list, idx)
+                                    },
+                                    onOpenDetail = { viewModel.openDetail(activeSourceId, it) },
+                                    onRemoveFavorite = { item -> scope.launch { repository.toggleFavorite(activeSourceId, item) } }
+                                )
+                                TvDestination.SETTINGS -> SettingsScreen(
+                                    settings = settings,
+                                    connectionState = connectionState,
+                                    sources = sources,
+                                    profiles = profiles,
+                                    appVersion = appVersion,
+                                    viewModel = viewModel,
+                                    focusRestoreToken = restoreToken,
+                                    onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
+                                    onConnect = ::connectToServer,
+                                    onDisconnect = {
+                                        scope.launch {
+                                            lastSyncedKey = ""
+                                            repository.disconnect()
+                                            viewModel.onDisconnected()
+                                        }
+                                    },
+                                    onSelectProfile = { id, pin ->
+                                        scope.launch {
+                                            repository.selectProfile(id, pin)
+                                                .onSuccess { noticeMessage = "Switched to ${it.name}" }
+                                                .onFailure { noticeMessage = redactErrorMessage(it.message) }
+                                        }
                                     }
-                                }
-                            )
-                        } else when (destination) {
-                            TvDestination.HOME -> HomeScreen(
-                                activeSourceId, activeSource?.title.orEmpty(), repository, favorites, history, progressMap,
-                                onPlayLive = { ch, list, idx -> launchPlayback(ch.toPlaybackTarget(activeSourceId), list, idx) },
-                                onOpenDetail = { detailItem = it }, onBrowseLive = { destination = TvDestination.LIVE }
-                            )
-                            TvDestination.LIVE -> LiveTvScreen(
-                                activeSourceId, repository, favorites,
-                                onPlayChannel = { ch, list, idx -> launchPlayback(ch.toPlaybackTarget(activeSourceId), list, idx) },
-                                onOpenInVlc = { launchExternalVlc(it.toPlaybackTarget(activeSourceId)) }
-                            )
-                            TvDestination.MOVIES -> CatalogGridScreen(activeSourceId, CatalogueKind.MOVIE, repository, favorites, { detailItem = it })
-                            TvDestination.SERIES -> CatalogGridScreen(activeSourceId, CatalogueKind.SERIES, repository, favorites, { detailItem = it })
-                            TvDestination.SEARCH -> SearchScreen(
-                                activeSourceId, repository, favorites,
-                                onPlayLive = { ch, list, idx -> launchPlayback(ch.toPlaybackTarget(activeSourceId), list, idx) },
-                                onOpenDetail = { detailItem = it }
-                            )
-                            TvDestination.FAVORITES -> FavoritesScreen(
-                                activeSourceId, favorites,
-                                onPlayLive = { ch, list, idx -> launchPlayback(ch.toPlaybackTarget(activeSourceId), list, idx) },
-                                onOpenDetail = { detailItem = it },
-                                onRemoveFavorite = { item -> scope.launch { repository.toggleFavorite(activeSourceId, item) } }
-                            )
-                            TvDestination.SETTINGS -> SettingsScreen(
-                                settings, connectionState, sources, profiles, appVersion,
-                                onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
-                                onConnect = ::connectToServer,
-                                onDisconnect = { scope.launch { repository.disconnect(); detailItem = null; destination = TvDestination.HOME } },
-                                onSelectProfile = { id, pin ->
-                                    scope.launch {
-                                        repository.selectProfile(id, pin)
-                                            .onSuccess { noticeMessage = "Switched to ${it.name}" }
-                                            .onFailure { noticeMessage = redactErrorMessage(it.message) }
-                                    }
-                                }
-                            )
+                                )
+                            }
                         }
                     }
                 }

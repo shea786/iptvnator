@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -47,7 +48,9 @@ fun HomeHeroBanner(
     data: HeroBannerData,
     onPrimaryAction: () -> Unit,
     onBrowseLive: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    primaryButtonModifier: Modifier = Modifier,
+    onPrimaryFocusChanged: ((Boolean) -> Unit)? = null
 ) {
     val palette = LocalTvPalette.current
     Box(
@@ -152,7 +155,12 @@ fun HomeHeroBanner(
                     label = primaryLabel,
                     icon = Icons.Rounded.PlayArrow,
                     primary = true,
-                    onClick = onPrimaryAction
+                    onClick = onPrimaryAction,
+                    modifier = if (onPrimaryFocusChanged != null) {
+                        primaryButtonModifier.onFocusChanged { onPrimaryFocusChanged(it.isFocused) }
+                    } else {
+                        primaryButtonModifier
+                    }
                 )
                 TvActionButton(
                     label = "Browse Live TV",

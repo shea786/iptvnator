@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -151,7 +152,11 @@ fun PlayerScreen(
         if (showZapBanner) { delay(3_000L); showZapBanner = false }
     }
     LaunchedEffect(showOsd, hasOverlay) {
-        if (!showOsd && !hasOverlay) runCatching { rootFocus.requestFocus() }
+        if (!showOsd && !hasOverlay) {
+            withFrameNanos { }
+            withFrameNanos { }
+            runCatching { rootFocus.requestFocus() }
+        }
     }
     LaunchedEffect(target.kind, uiState.isPlaying) {
         if (target.kind != CatalogueKind.LIVE) {
@@ -175,13 +180,8 @@ fun PlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .focusRequester(rootFocus)
             .onPreviewKeyEvent { event ->
                 val keyCode = event.nativeKeyEvent.keyCode
-                if (keyCode == KeyEvent.KEYCODE_BACK) {
-                    if (event.type == KeyEventType.KeyDown) handleBack()
-                    return@onPreviewKeyEvent true
-                }
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 interactionTick++
                 handleRemoteKey(
@@ -193,7 +193,6 @@ fun PlayerScreen(
                     onZap = zapChannel
                 )
             }
-            .focusable()
     ) {
         AndroidView(
             factory = { ctx ->
@@ -208,6 +207,14 @@ fun PlayerScreen(
             },
             modifier = Modifier.fillMaxSize()
         )
+        if (!showOsd && !hasOverlay) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusRequester(rootFocus)
+                    .focusable()
+            )
+        }
         if (uiState.isBuffering && !showOsd && uiState.error == null) {
             CircularProgressIndicator(color = PlayerPalette.Accent, modifier = Modifier.align(Alignment.Center).size(48.dp))
         }

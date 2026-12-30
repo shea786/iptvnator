@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,9 +33,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -62,6 +66,7 @@ enum class TvDestination(val label: String, val icon: ImageVector) {
     SETTINGS("Settings", Icons.Rounded.Settings)
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvShell(
     selected: TvDestination,
@@ -70,6 +75,7 @@ fun TvShell(
     isConnected: Boolean,
     railFocusRequester: FocusRequester,
     modifier: Modifier = Modifier,
+    onRailFocusChanged: (Boolean) -> Unit = {},
     content: @Composable () -> Unit
 ) {
     val palette = LocalTvPalette.current
@@ -89,6 +95,15 @@ fun TvShell(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(start = 73.dp)
+                .focusProperties {
+                    exit = { direction ->
+                        when (direction) {
+                            FocusDirection.Up, FocusDirection.Down, FocusDirection.Right -> FocusRequester.Cancel
+                            else -> FocusRequester.Default
+                        }
+                    }
+                }
+                .focusGroup()
         ) {
             content()
         }
@@ -102,7 +117,20 @@ fun TvShell(
                     .width(railWidth)
                     .fillMaxHeight()
                     .background(palette.surface.copy(alpha = if (isRailFocused) 0.98f else 1f))
-                    .onFocusChanged { isRailFocused = it.hasFocus }
+                    .focusProperties {
+                        enter = { railFocusRequester }
+                        exit = { direction ->
+                            when (direction) {
+                                FocusDirection.Up, FocusDirection.Down, FocusDirection.Left -> FocusRequester.Cancel
+                                else -> FocusRequester.Default
+                            }
+                        }
+                    }
+                    .focusGroup()
+                    .onFocusChanged {
+                        isRailFocused = it.hasFocus
+                        onRailFocusChanged(it.hasFocus)
+                    }
                     .padding(vertical = 18.dp, horizontal = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {

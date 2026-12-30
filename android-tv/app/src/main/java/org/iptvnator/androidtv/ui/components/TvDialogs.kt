@@ -112,13 +112,14 @@ fun TvTextInputDialog(
                     .fillMaxWidth()
                     .focusRequester(inputFocus)
                     .onPreviewKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown &&
-                            event.key == Key.DirectionDown &&
-                            quickSuggestions.isEmpty()
-                        ) {
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
                             keyboardController?.hide()
-                            runCatching { applyFocus.requestFocus() }
-                            true
+                            if (quickSuggestions.isEmpty()) {
+                                runCatching { applyFocus.requestFocus() }
+                                true
+                            } else {
+                                false
+                            }
                         } else {
                             false
                         }

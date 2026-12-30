@@ -70,14 +70,17 @@ fun DetailSeasonSelector(
 fun EpisodeRowCard(
     episode: EpisodeInfo,
     progress: PlaybackProgress?,
-    onPlay: () -> Unit
+    onPlay: () -> Unit,
+    modifier: Modifier = Modifier,
+    onFocusChanged: ((Boolean) -> Unit)? = null
 ) {
     val palette = LocalTvPalette.current
     val code = "S${episode.seasonNumber}E${episode.episodeNumber}"
     TvFocusableCard(
         onClick = onPlay,
         focusedScale = 1.02f,
-        modifier = Modifier.fillMaxWidth()
+        onFocusChanged = onFocusChanged,
+        modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier

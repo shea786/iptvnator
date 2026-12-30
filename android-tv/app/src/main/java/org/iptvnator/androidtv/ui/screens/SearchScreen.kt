@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -21,14 +22,19 @@ import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,6 +46,7 @@ import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
 import org.iptvnator.androidtv.core.model.CatalogueItem
 import org.iptvnator.androidtv.core.model.CatalogueKind
 import org.iptvnator.androidtv.core.model.CatalogueSort
@@ -54,58 +61,66 @@ import org.iptvnator.androidtv.ui.components.TvSectionHeader
 import org.iptvnator.androidtv.ui.components.TvStatusMessage
 import org.iptvnator.androidtv.ui.components.TvTextInputDialog
 import org.iptvnator.androidtv.ui.components.redactErrorMessage
+import org.iptvnator.androidtv.ui.state.SearchScope
+import org.iptvnator.androidtv.ui.state.TvAppViewModel
 import org.iptvnator.androidtv.ui.theme.LocalTvPalette
-
-private enum class SearchScope(val label: String) {
-    ALL("All"), LIVE("Live"), MOVIES("Movies"), SERIES("Series")
-}
 
 @Composable
 fun SearchScreen(
     sourceId: String,
     repository: LibraryRepository,
     favorites: List<FavoriteItem>,
+    viewModel: TvAppViewModel,
+    focusRestoreToken: Int,
     onPlayLive: (item: CatalogueItem, channelList: List<CatalogueItem>, index: Int) -> Unit,
     onOpenDetail: (CatalogueItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTvPalette.current
-    var query by remember(sourceId) { mutableStateOf("") }
-    var submittedQuery by remember(sourceId) { mutableStateOf("") }
-    var scopeFilter by remember(sourceId) { mutableStateOf(SearchScope.ALL) }
+    val state by viewModel.searchState.collectAsState()
+    val savedScroll = remember(sourceId) { viewModel.getScrollPosition(TvAppViewModel.KEY_SEARCH) }
+    val listState = rememberLazyListState(savedScroll.index, savedScroll.offset)
     var showInputDialog by remember { mutableStateOf(false) }
-    var searchTrigger by remember { mutableIntStateOf(0) }
-
-    var isSearching by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var liveResults by remember(sourceId) { mutableStateOf<List<CatalogueItem>>(emptyList()) }
-    var movieResults by remember(sourceId) { mutableStateOf<List<CatalogueItem>>(emptyList()) }
-    var seriesResults by remember(sourceId) { mutableStateOf<List<CatalogueItem>>(emptyList()) }
+    var lastHandledToken by remember { mutableIntStateOf(0) }
+    val searchInputFocus = remember { FocusRequester() }
+    val restoreResultFocus = remember { FocusRequester() }
 
     val favoriteKeys = remember(favorites, sourceId) {
         favorites.filter { it.sourceId == sourceId }.map { it.compositeKey }.toSet()
     }
+    val hasAnyResults = state.liveResults.isNotEmpty() || state.movieResults.isNotEmpty() || state.seriesResults.isNotEmpty()
 
-    LaunchedEffect(sourceId, submittedQuery, scopeFilter, searchTrigger) {
-        val q = submittedQuery.trim()
+    LaunchedEffect(listState, hasAnyResults) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .collect { (idx, off) ->
+                if (hasAnyResults) {
+                    viewModel.saveScrollPosition(TvAppViewModel.KEY_SEARCH, idx, off)
+                }
+            }
+    }
+
+    LaunchedEffect(sourceId, state.submittedQuery, state.scopeFilter, state.searchTrigger) {
+        val q = state.submittedQuery.trim()
         if (sourceId.isBlank() || q.isEmpty()) {
-            liveResults = emptyList()
-            movieResults = emptyList()
-            seriesResults = emptyList()
-            errorMessage = null
-            isSearching = false
+            viewModel.updateSearch {
+                it.copy(
+                    hasSearched = false, isSearching = false, errorMessage = null,
+                    liveResults = emptyList(), movieResults = emptyList(), seriesResults = emptyList()
+                )
+            }
             return@LaunchedEffect
         }
-        isSearching = true
-        errorMessage = null
+        if (state.isLoadedFor(sourceId)) return@LaunchedEffect
+        viewModel.updateSearch { it.copy(isSearching = true, errorMessage = null) }
         coroutineScope {
-            val liveDef = if (scopeFilter == SearchScope.ALL || scopeFilter == SearchScope.LIVE) {
+            val liveDef = if (state.scopeFilter == SearchScope.ALL || state.scopeFilter == SearchScope.LIVE) {
                 async { repository.loadCatalogPage(sourceId, CatalogueKind.LIVE, CatalogueSort.TITLE, 0, 24, query = q) }
             } else null
-            val movDef = if (scopeFilter == SearchScope.ALL || scopeFilter == SearchScope.MOVIES) {
+            val movDef = if (state.scopeFilter == SearchScope.ALL || state.scopeFilter == SearchScope.MOVIES) {
                 async { repository.loadCatalogPage(sourceId, CatalogueKind.MOVIE, CatalogueSort.TITLE, 0, 24, query = q) }
             } else null
-            val serDef = if (scopeFilter == SearchScope.ALL || scopeFilter == SearchScope.SERIES) {
+            val serDef = if (state.scopeFilter == SearchScope.ALL || state.scopeFilter == SearchScope.SERIES) {
                 async { repository.loadCatalogPage(sourceId, CatalogueKind.SERIES, CatalogueSort.TITLE, 0, 24, query = q) }
             } else null
 
@@ -113,16 +128,53 @@ fun SearchScreen(
             val movRes = movDef?.await()
             val serRes = serDef?.await()
 
-            liveResults = liveRes?.getOrNull()?.items.orEmpty()
-            movieResults = movRes?.getOrNull()?.items.orEmpty()
-            seriesResults = serRes?.getOrNull()?.items.orEmpty()
-
+            val live = liveRes?.getOrNull()?.items.orEmpty()
+            val movies = movRes?.getOrNull()?.items.orEmpty()
+            val series = serRes?.getOrNull()?.items.orEmpty()
             val firstErr = liveRes?.exceptionOrNull() ?: movRes?.exceptionOrNull() ?: serRes?.exceptionOrNull()
-            if (liveResults.isEmpty() && movieResults.isEmpty() && seriesResults.isEmpty() && firstErr != null) {
-                errorMessage = redactErrorMessage(firstErr.message)
+            val errMsg = if (live.isEmpty() && movies.isEmpty() && series.isEmpty() && firstErr != null) {
+                redactErrorMessage(firstErr.message)
+            } else null
+
+            viewModel.updateSearch { prev ->
+                prev.copy(
+                    loadedSourceId = sourceId,
+                    loadedQuery = q,
+                    loadedScope = prev.scopeFilter,
+                    loadedTrigger = prev.searchTrigger,
+                    hasSearched = true,
+                    isSearching = false,
+                    errorMessage = errMsg,
+                    liveResults = live,
+                    movieResults = movies,
+                    seriesResults = series
+                )
             }
+            listState.scrollToItem(0)
         }
-        isSearching = false
+    }
+
+    val savedFocusKey = viewModel.getLastFocusedKey(TvAppViewModel.KEY_SEARCH)
+    val restoreRowIndex = remember(state.liveResults, state.movieResults, state.seriesResults, savedFocusKey) {
+        if (savedFocusKey == null || savedFocusKey == "input") -1
+        else findSearchRowIndex(state.liveResults, state.movieResults, state.seriesResults, savedFocusKey)
+    }
+
+    LaunchedEffect(focusRestoreToken, state.isSearching) {
+        if (focusRestoreToken > lastHandledToken && !state.isSearching) {
+            if (restoreRowIndex >= 0 && hasAnyResults) {
+                val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == restoreRowIndex }
+                if (!visible) listState.scrollToItem((restoreRowIndex - 1).coerceAtLeast(0))
+                withFrameNanos { }; withFrameNanos { }
+                if (runCatching { restoreResultFocus.requestFocus() }.isFailure) {
+                    runCatching { searchInputFocus.requestFocus() }
+                }
+            } else {
+                withFrameNanos { }; withFrameNanos { }
+                runCatching { searchInputFocus.requestFocus() }
+            }
+            lastHandledToken = focusRestoreToken
+        }
     }
 
     Column(
@@ -136,9 +188,13 @@ fun SearchScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             TvFocusableCard(
-                onClick = { showInputDialog = true },
+                onClick = {
+                    viewModel.saveLastFocusedKey(TvAppViewModel.KEY_SEARCH, "input")
+                    showInputDialog = true
+                },
                 focusedScale = 1.02f,
-                modifier = Modifier.weight(1f)
+                onFocusChanged = { if (it) viewModel.saveLastFocusedKey(TvAppViewModel.KEY_SEARCH, "input") },
+                modifier = Modifier.weight(1f).focusRequester(searchInputFocus)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
@@ -147,9 +203,9 @@ fun SearchScreen(
                     Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = if (query.isBlank()) "Press OK to enter a search query…" else query,
+                        text = if (state.query.isBlank()) "Press OK to enter a search query…" else state.query,
                         fontSize = 15.sp,
-                        color = if (query.isBlank()) palette.textMuted else palette.textPrimary,
+                        color = if (state.query.isBlank()) palette.textMuted else palette.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -160,55 +216,77 @@ fun SearchScreen(
                 icon = Icons.Rounded.Search,
                 primary = true,
                 onClick = {
-                    if (query.isBlank()) showInputDialog = true
+                    if (state.query.isBlank()) showInputDialog = true
                     else {
-                        submittedQuery = query
-                        searchTrigger++
+                        viewModel.clearScrollPosition(TvAppViewModel.KEY_SEARCH)
+                        viewModel.clearLastFocusedKey(TvAppViewModel.KEY_SEARCH)
+                        viewModel.updateSearch { it.copy(submittedQuery = it.query, searchTrigger = it.searchTrigger + 1) }
                     }
                 }
             )
-            if (query.isNotBlank() || submittedQuery.isNotBlank()) {
+            if (state.query.isNotBlank() || state.submittedQuery.isNotBlank()) {
                 TvActionButton(
                     label = "Clear",
                     icon = Icons.Rounded.Close,
                     onClick = {
-                        query = ""
-                        submittedQuery = ""
+                        viewModel.clearScrollPosition(TvAppViewModel.KEY_SEARCH)
+                        viewModel.clearLastFocusedKey(TvAppViewModel.KEY_SEARCH)
+                        viewModel.updateSearch { it.copy(query = "", submittedQuery = "") }
                     }
                 )
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SearchScope.entries.forEach { scope ->
-                TvChip(label = scope.label, selected = scopeFilter == scope, onClick = { scopeFilter = scope })
+                TvChip(
+                    label = scope.label,
+                    selected = state.scopeFilter == scope,
+                    onClick = {
+                        if (state.scopeFilter != scope) {
+                            viewModel.clearScrollPosition(TvAppViewModel.KEY_SEARCH)
+                            viewModel.clearLastFocusedKey(TvAppViewModel.KEY_SEARCH)
+                            viewModel.updateSearch { it.copy(scopeFilter = scope) }
+                        }
+                    }
+                )
             }
         }
 
         when {
-            submittedQuery.isBlank() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            state.submittedQuery.isBlank() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 TvStatusMessage("Search your catalog", "Find live channels, movies, and series from your server.")
             }
-            isSearching -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                TvLoadingIndicator("Searching for \"$submittedQuery\"…")
+            state.isSearching -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                TvLoadingIndicator("Searching for \"${state.submittedQuery}\"…")
             }
-            errorMessage != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                TvStatusMessage("Search failed", errorMessage.orEmpty(), retryLabel = "Retry", onRetry = { searchTrigger++ })
+            state.errorMessage != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                TvStatusMessage(
+                    "Search failed", state.errorMessage.orEmpty(), retryLabel = "Retry",
+                    onRetry = { viewModel.updateSearch { it.copy(searchTrigger = it.searchTrigger + 1) } }
+                )
             }
-            liveResults.isEmpty() && movieResults.isEmpty() && seriesResults.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                TvStatusMessage("No results", "No matches found for \"$submittedQuery\".")
+            !hasAnyResults -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                TvStatusMessage("No results", "No matches found for \"${state.submittedQuery}\".")
             }
             else -> LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                if (liveResults.isNotEmpty()) {
-                    item(key = "hdr_live") { TvSectionHeader("Live Channels", count = liveResults.size) }
-                    itemsIndexed(liveResults.chunked(3), key = { rIdx, _ -> "live_row_$rIdx" }) { rIdx, row ->
+                if (state.liveResults.isNotEmpty()) {
+                    item(key = "hdr_live") { TvSectionHeader("Live Channels", count = state.liveResults.size) }
+                    itemsIndexed(state.liveResults.chunked(3), key = { rIdx, _ -> "live_row_$rIdx" }) { rIdx, row ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             row.forEachIndexed { cIdx, ch ->
                                 val idx = rIdx * 3 + cIdx
-                                TvFocusableCard(onClick = { onPlayLive(ch, liveResults, idx) }, focusedScale = 1.03f, modifier = Modifier.weight(1f)) {
+                                val key = "live:${ch.id}"
+                                TvFocusableCard(
+                                    onClick = { viewModel.saveLastFocusedKey(TvAppViewModel.KEY_SEARCH, key); onPlayLive(ch, state.liveResults, idx) },
+                                    focusedScale = 1.03f,
+                                    onFocusChanged = { if (it) viewModel.saveLastFocusedKey(TvAppViewModel.KEY_SEARCH, key) },
+                                    modifier = Modifier.weight(1f).then(if (savedFocusKey == key) Modifier.focusRequester(restoreResultFocus) else Modifier)
+                                ) {
                                     Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Box(Modifier.size(48.dp, 34.dp).clip(RoundedCornerShape(6.dp)).background(palette.surfaceElevated), contentAlignment = Alignment.Center) {
                                             if (ch.imageUrl.isNotBlank()) AsyncImage(ch.imageUrl, ch.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(3.dp))
@@ -223,16 +301,18 @@ fun SearchScreen(
                         }
                     }
                 }
-                if (movieResults.isNotEmpty()) {
-                    item(key = "hdr_mov") { TvSectionHeader("Movies", count = movieResults.size) }
-                    itemsIndexed(movieResults.chunked(5), key = { rIdx, _ -> "mov_row_$rIdx" }) { _, row ->
-                        PosterGridRow(row, CatalogueKind.MOVIE, sourceId, favoriteKeys, onOpenDetail)
+                if (state.movieResults.isNotEmpty()) {
+                    item(key = "hdr_mov") { TvSectionHeader("Movies", count = state.movieResults.size) }
+                    itemsIndexed(state.movieResults.chunked(5), key = { rIdx, _ -> "mov_row_$rIdx" }) { _, row ->
+                        PosterGridRow(row, CatalogueKind.MOVIE, sourceId, favoriteKeys, savedFocusKey, restoreResultFocus,
+                            onFocusKey = { viewModel.saveLastFocusedKey(TvAppViewModel.KEY_SEARCH, it) }, onOpenDetail = onOpenDetail)
                     }
                 }
-                if (seriesResults.isNotEmpty()) {
-                    item(key = "hdr_ser") { TvSectionHeader("Series", count = seriesResults.size) }
-                    itemsIndexed(seriesResults.chunked(5), key = { rIdx, _ -> "ser_row_$rIdx" }) { _, row ->
-                        PosterGridRow(row, CatalogueKind.SERIES, sourceId, favoriteKeys, onOpenDetail)
+                if (state.seriesResults.isNotEmpty()) {
+                    item(key = "hdr_ser") { TvSectionHeader("Series", count = state.seriesResults.size) }
+                    itemsIndexed(state.seriesResults.chunked(5), key = { rIdx, _ -> "ser_row_$rIdx" }) { _, row ->
+                        PosterGridRow(row, CatalogueKind.SERIES, sourceId, favoriteKeys, savedFocusKey, restoreResultFocus,
+                            onFocusKey = { viewModel.saveLastFocusedKey(TvAppViewModel.KEY_SEARCH, it) }, onOpenDetail = onOpenDetail)
                     }
                 }
             }
@@ -241,19 +321,43 @@ fun SearchScreen(
 
     if (showInputDialog) {
         TvTextInputDialog(
-            title = "Search Catalog",
-            initialValue = query,
-            placeholder = "Channel, movie, or series name",
-            confirmLabel = "Search",
+            title = "Search Catalog", initialValue = state.query, placeholder = "Channel, movie, or series name", confirmLabel = "Search",
             onConfirm = {
-                query = it
-                submittedQuery = it
-                searchTrigger++
+                viewModel.clearScrollPosition(TvAppViewModel.KEY_SEARCH)
+                viewModel.clearLastFocusedKey(TvAppViewModel.KEY_SEARCH)
+                viewModel.updateSearch { prev -> prev.copy(query = it, submittedQuery = it, searchTrigger = prev.searchTrigger + 1) }
                 showInputDialog = false
             },
             onDismiss = { showInputDialog = false }
         )
     }
+}
+
+private fun findSearchRowIndex(
+    liveResults: List<CatalogueItem>,
+    movieResults: List<CatalogueItem>,
+    seriesResults: List<CatalogueItem>,
+    savedKey: String
+): Int {
+    var cursor = 0
+    if (liveResults.isNotEmpty()) {
+        cursor += 1
+        val liveIdx = liveResults.indexOfFirst { "live:${it.id}" == savedKey }
+        if (liveIdx >= 0) return cursor + (liveIdx / 3)
+        cursor += (liveResults.size + 2) / 3
+    }
+    if (movieResults.isNotEmpty()) {
+        cursor += 1
+        val movIdx = movieResults.indexOfFirst { "movie:${it.id}" == savedKey }
+        if (movIdx >= 0) return cursor + (movIdx / 5)
+        cursor += (movieResults.size + 4) / 5
+    }
+    if (seriesResults.isNotEmpty()) {
+        cursor += 1
+        val serIdx = seriesResults.indexOfFirst { "series:${it.id}" == savedKey }
+        if (serIdx >= 0) return cursor + (serIdx / 5)
+    }
+    return -1
 }
 
 @Composable
@@ -262,19 +366,21 @@ private fun PosterGridRow(
     kind: CatalogueKind,
     sourceId: String,
     favoriteKeys: Set<String>,
+    savedFocusKey: String?,
+    restoreFocus: FocusRequester,
+    onFocusKey: (String) -> Unit,
     onOpenDetail: (CatalogueItem) -> Unit
 ) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         row.forEach { item ->
+            val key = "${kind.apiValue}:${item.id}"
             PosterCard(
-                title = item.name,
-                imageUrl = item.imageUrl,
-                kind = kind,
-                rating = item.rating,
+                title = item.name, imageUrl = item.imageUrl, kind = kind, rating = item.rating,
                 isFavorite = "$sourceId:${kind.apiValue}:${item.id}" in favoriteKeys,
                 cardWidth = Dp.Unspecified,
-                modifier = Modifier.weight(1f),
-                onClick = { onOpenDetail(item) }
+                modifier = Modifier.weight(1f).then(if (savedFocusKey == key) Modifier.focusRequester(restoreFocus) else Modifier),
+                onFocusChanged = { if (it) onFocusKey(key) },
+                onClick = { onFocusKey(key); onOpenDetail(item) }
             )
         }
         repeat(5 - row.size) { Spacer(Modifier.weight(1f)) }

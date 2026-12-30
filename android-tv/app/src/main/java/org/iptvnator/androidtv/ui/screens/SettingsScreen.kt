@@ -13,23 +13,31 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import kotlinx.coroutines.flow.distinctUntilChanged
 import org.iptvnator.androidtv.core.model.AppSettings
 import org.iptvnator.androidtv.core.model.ConnectionState
 import org.iptvnator.androidtv.core.model.PlayerBackend
@@ -46,6 +54,7 @@ import org.iptvnator.androidtv.ui.components.TvSectionHeader
 import org.iptvnator.androidtv.ui.components.TvTextInputDialog
 import org.iptvnator.androidtv.ui.components.redactErrorMessage
 import org.iptvnator.androidtv.ui.components.redactUrlForUi
+import org.iptvnator.androidtv.ui.state.TvAppViewModel
 import org.iptvnator.androidtv.ui.theme.LocalTvPalette
 import org.iptvnator.androidtv.ui.theme.tvPaletteFor
 
@@ -56,6 +65,8 @@ fun SettingsScreen(
     sources: List<SourceSummary>,
     profiles: List<ProfileInfo>,
     appVersion: String,
+    viewModel: TvAppViewModel,
+    focusRestoreToken: Int,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onConnect: (serverUrl: String, accessToken: String) -> Unit,
     onDisconnect: () -> Unit,
@@ -63,15 +74,36 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTvPalette.current
+    val savedScroll = remember { viewModel.getScrollPosition(TvAppViewModel.KEY_SETTINGS) }
+    val listState = rememberLazyListState(savedScroll.index, savedScroll.offset)
+    val serverUrlFocus = remember { FocusRequester() }
+    var lastHandledToken by remember { mutableIntStateOf(0) }
     var editingUrl by remember { mutableStateOf(false) }
     var editingToken by remember { mutableStateOf(false) }
     var pinProfile by remember { mutableStateOf<ProfileInfo?>(null) }
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .collect { (idx, off) -> viewModel.saveScrollPosition(TvAppViewModel.KEY_SETTINGS, idx, off) }
+    }
+
+    LaunchedEffect(focusRestoreToken) {
+        if (focusRestoreToken > lastHandledToken) {
+            listState.scrollToItem(0)
+            withFrameNanos { }
+            withFrameNanos { }
+            runCatching { serverUrlFocus.requestFocus() }
+            lastHandledToken = focusRestoreToken
+        }
+    }
 
     val connected = connectionState as? ConnectionState.Connected
     val connecting = connectionState is ConnectionState.Connecting
     val connError = (connectionState as? ConnectionState.Error)?.message
 
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -115,7 +147,8 @@ fun SettingsScreen(
                 SettingsValueRow(
                     label = "Server URL",
                     value = settings.serverUrl.ifBlank { "Not configured" }.let(::redactUrlForUi),
-                    onClick = { editingUrl = true }
+                    onClick = { editingUrl = true },
+                    modifier = Modifier.focusRequester(serverUrlFocus)
                 )
                 SettingsValueRow(
                     label = "Access Token",

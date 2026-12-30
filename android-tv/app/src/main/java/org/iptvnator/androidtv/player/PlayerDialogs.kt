@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,9 +55,15 @@ fun TrackSelectionDialog(
     modifier: Modifier = Modifier
 ) {
     val focusRequester = remember { FocusRequester() }
+    val listState = rememberLazyListState()
     val selectedIdx = tracks.indexOfFirst { it.selected }.takeIf { it >= 0 } ?: 0
 
     LaunchedEffect(tracks) {
+        if (tracks.isNotEmpty()) {
+            listState.scrollToItem(selectedIdx)
+        }
+        withFrameNanos { }
+        withFrameNanos { }
         runCatching { focusRequester.requestFocus() }
     }
 
@@ -95,6 +103,7 @@ fun TrackSelectionDialog(
                 )
             } else {
                 LazyColumn(
+                    state = listState,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f, fill = false)
                 ) {
@@ -157,7 +166,10 @@ fun PlaybackErrorOverlay(
     modifier: Modifier = Modifier
 ) {
     val retryFocus = remember { FocusRequester() }
-    LaunchedEffect(error) { runCatching { retryFocus.requestFocus() } }
+    LaunchedEffect(error) {
+        withFrameNanos { }
+        runCatching { retryFocus.requestFocus() }
+    }
 
     Box(
         modifier = modifier
