@@ -81,6 +81,7 @@ async function start(): Promise<void> {
     const app = createWebBackendApp({
         storage,
         accessToken: config.accessToken,
+        trustProxyAuth: config.trustProxyAuth,
         devicePairingEnabled: !!hostedAssets,
         hostedIngress,
         cloudflareAccess: access,

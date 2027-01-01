@@ -86,6 +86,8 @@ export interface WebBackendAppOptions {
     readonly runtimeBackendUrl?: string;
     /** Optional bearer token for every non-public route. */
     readonly accessToken?: string | null;
+    /** Enables proxy-authenticated category selection without a local bearer token. */
+    readonly trustProxyAuth?: boolean;
     readonly devicePairingEnabled?: boolean;
     readonly hostedIngress?: HostedIngressState;
     readonly cloudflareAccess?: import('./cloudflare-access').CloudflareAccessCheck;

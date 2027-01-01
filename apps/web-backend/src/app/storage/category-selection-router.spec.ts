@@ -587,4 +587,83 @@ describe('authenticated source category selection HTTP resource', () => {
                 reopened.database.close();
             }
         }));
+
+    it('enables category selection without accessToken when trustProxyAuth is true', async () => {
+        await withTempStorage(async (storage) => {
+            storage.playlists.upsert(source, { keepPayload: false });
+            const instance = storage.database.instanceId;
+            await withServer(
+                createWebBackendApp({
+                    storage,
+                    accessToken: null,
+                    trustProxyAuth: true,
+                }),
+                async (url) => {
+                    const info = await fetch(url + '/v1/instance');
+                    expect(info.status).toBe(200);
+                    const instanceJson = (await info.json()) as {
+                        auth: string;
+                        capabilities: string[];
+                    };
+                    expect(instanceJson.auth).toBe('none');
+                    expect(instanceJson.capabilities).toContain(
+                        CATEGORY_SELECTION_CAPABILITY
+                    );
+                    expect(instanceJson.capabilities).toContain(
+                        'category-selection-catalogue-v1'
+                    );
+
+                    const getRes = await fetch(url + path('shared', 'movie'), {
+                        headers: { 'x-iptvnator-instance-id': instance },
+                    });
+                    expect(getRes.status).toBe(200);
+                    const snapshot = parseCategorySelectionSnapshot(
+                        await getRes.json()
+                    );
+                    expect(getRes.headers.get('etag')).toBe(snapshot.etag);
+
+                    const patchRes = await fetch(
+                        url + path('shared', 'movie'),
+                        {
+                            method: 'PATCH',
+                            headers: {
+                                'x-iptvnator-instance-id': instance,
+                                'Content-Type': 'application/json',
+                                'If-Match': snapshot.etag,
+                            },
+                            body: JSON.stringify({
+                                sourceIncarnation:
+                                    snapshot.address.sourceIncarnation,
+                                defaultEnabled: true,
+                                changes: [
+                                    { categoryId: 'Hidden', enabled: false },
+                                ],
+                            }),
+                        }
+                    );
+                    expect(patchRes.status).toBe(200);
+                    const updated = parseCategorySelectionSnapshot(
+                        await patchRes.json()
+                    );
+                    expect(isCategoryEnabled(updated, 'Hidden')).toBe(false);
+                }
+            );
+
+            await withServer(app(storage, null), async (url) => {
+                const info = await fetch(url + '/v1/instance');
+                const instanceJson = (await info.json()) as {
+                    auth: string;
+                    capabilities: string[];
+                };
+                expect(instanceJson.auth).toBe('none');
+                expect(instanceJson.capabilities).not.toContain(
+                    CATEGORY_SELECTION_CAPABILITY
+                );
+                const getRes = await fetch(url + path('shared', 'movie'), {
+                    headers: { 'x-iptvnator-instance-id': instance },
+                });
+                expect(getRes.status).toBe(404);
+            });
+        });
+    });
 });

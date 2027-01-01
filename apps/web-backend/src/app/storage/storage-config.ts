@@ -5,6 +5,11 @@ export interface ServerStorageConfig {
     readonly accessToken: string | null;
     /** Largest accepted playlist document (`IPTVNATOR_MAX_DOCUMENT_MB`). */
     readonly maxDocumentBytes: number;
+    /**
+     * `IPTVNATOR_TRUST_PROXY_AUTH=1`; enables proxy-authenticated features
+     * such as category selection without requiring `IPTVNATOR_ACCESS_TOKEN`.
+     */
+    readonly trustProxyAuth: boolean;
 }
 
 const DEFAULT_MAX_DOCUMENT_MB = 64;
@@ -18,9 +23,13 @@ const BYTES_PER_MB = 1024 * 1024;
 export function serverStorageConfigProblem(
     config: ServerStorageConfig
 ): string | null {
-    return config.accessToken && !config.enabled
-        ? 'IPTVNATOR_ACCESS_TOKEN needs IPTVNATOR_STORAGE=server: the browser app asks for the token only when the server stores its playlists. Unset the token, or protect a stateless backend in your reverse proxy.'
-        : null;
+    if (config.accessToken && !config.enabled) {
+        return 'IPTVNATOR_ACCESS_TOKEN needs IPTVNATOR_STORAGE=server: the browser app asks for the token only when the server stores its playlists. Unset the token, or protect a stateless backend in your reverse proxy.';
+    }
+    if (config.trustProxyAuth && !config.enabled) {
+        return 'IPTVNATOR_TRUST_PROXY_AUTH needs IPTVNATOR_STORAGE=server.';
+    }
+    return null;
 }
 
 export function readServerStorageConfig(
@@ -29,6 +38,9 @@ export function readServerStorageConfig(
     const mode = env['IPTVNATOR_STORAGE']?.trim().toLowerCase();
     const token = env['IPTVNATOR_ACCESS_TOKEN']?.trim();
     const megabytes = Number(env['IPTVNATOR_MAX_DOCUMENT_MB']);
+    const trustProxyAuth = ['1', 'true'].includes(
+        env['IPTVNATOR_TRUST_PROXY_AUTH']?.trim().toLowerCase() ?? ''
+    );
 
     return {
         enabled: mode === 'server',
@@ -37,5 +49,6 @@ export function readServerStorageConfig(
             (Number.isFinite(megabytes) && megabytes > 0
                 ? megabytes
                 : DEFAULT_MAX_DOCUMENT_MB) * BYTES_PER_MB,
+        trustProxyAuth,
     };
 }

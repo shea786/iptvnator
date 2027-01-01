@@ -9,6 +9,7 @@ describe('readServerStorageConfig', () => {
             enabled: false,
             accessToken: null,
             maxDocumentBytes: 64 * 1024 * 1024,
+            trustProxyAuth: false,
         });
     });
 
@@ -60,5 +61,37 @@ describe('readServerStorageConfig', () => {
             })
         ).toBeNull();
         expect(problem({})).toBeNull();
+    });
+
+    it('reads IPTVNATOR_TRUST_PROXY_AUTH and requires server storage', () => {
+        expect(
+            readServerStorageConfig({ IPTVNATOR_TRUST_PROXY_AUTH: '1' })
+                .trustProxyAuth
+        ).toBe(true);
+        expect(
+            readServerStorageConfig({ IPTVNATOR_TRUST_PROXY_AUTH: ' True ' })
+                .trustProxyAuth
+        ).toBe(true);
+        expect(
+            readServerStorageConfig({ IPTVNATOR_TRUST_PROXY_AUTH: '0' })
+                .trustProxyAuth
+        ).toBe(false);
+        expect(
+            readServerStorageConfig({ IPTVNATOR_TRUST_PROXY_AUTH: '' })
+                .trustProxyAuth
+        ).toBe(false);
+
+        const problem = (env: Record<string, string>) =>
+            serverStorageConfigProblem(readServerStorageConfig(env));
+
+        expect(problem({ IPTVNATOR_TRUST_PROXY_AUTH: '1' })).toBe(
+            'IPTVNATOR_TRUST_PROXY_AUTH needs IPTVNATOR_STORAGE=server.'
+        );
+        expect(
+            problem({
+                IPTVNATOR_TRUST_PROXY_AUTH: '1',
+                IPTVNATOR_STORAGE: 'server',
+            })
+        ).toBeNull();
     });
 });

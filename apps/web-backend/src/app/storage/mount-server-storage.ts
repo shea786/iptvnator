@@ -44,6 +44,7 @@ interface ServerStorageMountOptions {
     readonly corsMiddleware: RequestHandler;
     readonly storage: ServerStorage | null;
     readonly accessToken: string | null;
+    readonly trustProxyAuth?: boolean;
     readonly maxDocumentBytes: number;
     readonly catalogueFetcher?: StoredCatalogueFetcher;
     readonly linkedMetaFetcher?: StoredMetaFetcher;
@@ -80,6 +81,7 @@ export function mountConfiguredServerStorage(
         corsMiddleware,
         storage: config.storage ?? null,
         accessToken: config.accessToken ?? null,
+        trustProxyAuth: config.trustProxyAuth,
         devicePairingEnabled: config.devicePairingEnabled,
         hostedIngress: config.hostedIngress,
         cloudflareAccess: config.cloudflareAccess,
@@ -117,6 +119,9 @@ function mountServerStorage(
         !!options.accessToken &&
         (!options.hostedMode || !!pairing) &&
         (options.hostedMode !== 'cloudflare' || !!cloudflare);
+    const categorySelectionEnabled =
+        !!options.accessToken ||
+        (!!options.trustProxyAuth && !options.hostedMode);
     mountPairingAuthorization(app, options, pairing, cloudflare);
 
     app.use(
@@ -124,7 +129,7 @@ function mountServerStorage(
         createInstanceRouter({
             storage: options.storage,
             catalogue: !!options.catalogueFetcher,
-            categorySelection: !!options.accessToken,
+            categorySelection: categorySelectionEnabled,
             catalogueFenced,
             linkedMeta: !!options.linkedMetaFetcher && !!options.accessToken,
             accessTokenRequired: !!options.accessToken,
@@ -159,7 +164,9 @@ function mountServerStorage(
         app.use('/v1', createActivityRouter(options.storage));
         app.use('/v1', createFavoriteRouter(options.storage));
         app.use('/v1', createHistoryRouter(options.storage));
-        const selection = options.accessToken ? new ServerCategorySelection(options.storage) : undefined;
+        const selection = categorySelectionEnabled
+            ? new ServerCategorySelection(options.storage)
+            : undefined;
         if (selection)
             app.use('/v1', createCategorySelectionRouter(options.storage, selection));
         if (options.catalogueFetcher)
